@@ -1,0 +1,528 @@
+"""SQLite WAL-mode persistence layer for OmniAI Hub."""
+
+from __future__ import annotations
+
+import secrets
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterator
+
+from app.config import DB_PATH
+from app.security import SECRET_MASK, decrypt_secret, encrypt_secret
+
+SECRET_SETTING_KEYS = {
+    "meta_app_secret",
+    "whatsapp_access_token",
+    "messenger_page_token",
+    "llm_api_key",
+}
+
+DEFAULT_SETTINGS: dict[str, str] = {
+    "business_name": "My Business",
+    "ai_master_enabled": "true",
+    "whatsapp_enabled": "true",
+    "messenger_enabled": "true",
+    "system_prompt": (
+        "You are a polite, accurate, and helpful customer support assistant for our business. "
+        "Reply in the same language the customer uses (Bengali, Banglish, or English). "
+        "Use only the provided Knowledge Base facts for prices, policies, and services. "
+        "If you do not know an answer, politely let the customer know a human agent will follow up."
+    ),
+    "fallback_message": "ধন্যবাদ আপনার মেসেজের জন্য। আমাদের একজন প্রতিনিধি খুব শীঘ্রই আপনার সাথে যোগাযোগ করবেন।",
+    "llm_base_url": "http://127.0.0.1:8000/v1",
+    "llm_model": "gemini-2.5-flash",
+    "llm_api_key": "",
+    "llm_temperature": "0.3",
+    "llm_max_tokens": "512",
+    "history_window": "10",
+    "meta_verify_token": "",
+    "meta_app_secret": "",
+    "whatsapp_phone_number_id": "",
+    "whatsapp_access_token": "",
+    "messenger_page_id": "",
+    "messenger_page_token": "",
+    "whatsapp_monthly_quota": "1000",
+    "whatsapp_enforce_quota": "false",
+}
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def month_prefix_utc() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m")
+
+
+def day_prefix_utc() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+class Database:
+    """Thread-safe SQLite repository with WAL concurrency and encrypted secrets."""
+
+    def __init__(self, db_path: Path | str | None = None) -> None:
+        self.db_path = Path(db_path) if db_path else DB_PATH
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.init_schema()
+
+    @contextmanager
+    def connect(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(str(self.db_path), timeout=15.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA foreign_keys=ON;")
+        conn.execute("PRAGMA busy_timeout=5000;")
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def init_schema(self) -> None:
+        with self.connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS admin_users (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    username TEXT NOT NULL UNIQUE,
+                    password_hash TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    last_login_at TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    is_secret INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS knowledge_base (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT 'General',
+                    keywords TEXT NOT NULL DEFAULT '',
+                    content TEXT NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS contacts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    platform TEXT NOT NULL CHECK(platform IN ('whatsapp', 'messenger')),
+                    external_id TEXT NOT NULL,
+                    display_name TEXT NOT NULL DEFAULT '',
+                    ai_paused INTEGER NOT NULL DEFAULT 0,
+                    tags TEXT NOT NULL DEFAULT '',
+                    last_message_at TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    UNIQUE(platform, external_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    contact_id INTEGER NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+                    platform TEXT NOT NULL CHECK(platform IN ('whatsapp', 'messenger')),
+                    direction TEXT NOT NULL CHECK(direction IN ('inbound', 'outbound')),
+                    sender_type TEXT NOT NULL CHECK(sender_type IN ('customer', 'ai', 'human')),
+                    external_msg_id TEXT UNIQUE,
+                    content TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'received',
+                    error_detail TEXT NOT NULL DEFAULT '',
+                    tokens_used INTEGER NOT NULL DEFAULT 0,
+                    latency_ms INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_messages_contact_time
+                    ON messages(contact_id, created_at DESC);
+
+                CREATE INDEX IF NOT EXISTS idx_messages_platform_dir_time
+                    ON messages(platform, direction, created_at);
+
+                CREATE TABLE IF NOT EXISTS webhook_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    platform TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    status_code INTEGER NOT NULL,
+                    summary TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                """
+            )
+            now = utc_now()
+            for key, default_val in DEFAULT_SETTINGS.items():
+                val = secrets.token_urlsafe(24) if key == "meta_verify_token" else default_val
+                is_secret = 1 if key in SECRET_SETTING_KEYS else 0
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO settings (key, value, is_secret, updated_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (key, encrypt_secret(val) if (is_secret and val) else val, is_secret, now),
+                )
+
+    def admin_count(self) -> int:
+        with self.connect() as conn:
+            row = conn.execute("SELECT COUNT(*) AS cnt FROM admin_users").fetchone()
+            return int(row["cnt"])
+
+    def create_admin(self, username: str, password_hash: str) -> dict[str, Any]:
+        now = utc_now()
+        with self.connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO admin_users (username, password_hash, created_at) VALUES (?, ?, ?)",
+                (username.strip().lower(), password_hash, now),
+            )
+            return {"id": cur.lastrowid, "username": username.strip().lower()}
+
+    def get_admin_by_username(self, username: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM admin_users WHERE username = ?",
+                (username.strip().lower(),),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def touch_admin_login(self, user_id: int) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE admin_users SET last_login_at = ? WHERE id = ?",
+                (utc_now(), user_id),
+            )
+
+    def get_all_settings(self, masked: bool = False) -> dict[str, str]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT key, value, is_secret FROM settings").fetchall()
+        result: dict[str, str] = {}
+        for row in rows:
+            key = row["key"]
+            raw = row["value"]
+            if row["is_secret"]:
+                if masked:
+                    result[key] = SECRET_MASK if raw else ""
+                else:
+                    result[key] = decrypt_secret(raw)
+            else:
+                result[key] = raw
+        return result
+
+    def update_settings(self, updates: dict[str, Any]) -> dict[str, str]:
+        now = utc_now()
+        with self.connect() as conn:
+            for key, value in updates.items():
+                if key not in DEFAULT_SETTINGS:
+                    continue
+                str_val = str(value).strip() if value is not None else ""
+                is_secret = 1 if key in SECRET_SETTING_KEYS else 0
+                if is_secret:
+                    if str_val == SECRET_MASK:
+                        continue
+                    stored = encrypt_secret(str_val) if str_val else ""
+                else:
+                    stored = str_val
+                conn.execute(
+                    """
+                    INSERT INTO settings (key, value, is_secret, updated_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET
+                        value = excluded.value,
+                        is_secret = excluded.is_secret,
+                        updated_at = excluded.updated_at
+                    """,
+                    (key, stored, is_secret, now),
+                )
+        return self.get_all_settings(masked=True)
+
+    def list_kb(self, only_enabled: bool = False) -> list[dict[str, Any]]:
+        query = "SELECT * FROM knowledge_base"
+        if only_enabled:
+            query += " WHERE enabled = 1"
+        query += " ORDER BY updated_at DESC, id DESC"
+        with self.connect() as conn:
+            rows = conn.execute(query).fetchall()
+            return [dict(r) for r in rows]
+
+    def create_kb(self, title: str, category: str, keywords: str, content: str, enabled: bool = True) -> dict[str, Any]:
+        now = utc_now()
+        with self.connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO knowledge_base (title, category, keywords, content, enabled, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (title.strip(), category.strip() or "General", keywords.strip(), content.strip(), 1 if enabled else 0, now, now),
+            )
+            row = conn.execute("SELECT * FROM knowledge_base WHERE id = ?", (cur.lastrowid,)).fetchone()
+            return dict(row)
+
+    def update_kb(self, kb_id: int, title: str, category: str, keywords: str, content: str, enabled: bool) -> dict[str, Any] | None:
+        now = utc_now()
+        with self.connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE knowledge_base
+                SET title = ?, category = ?, keywords = ?, content = ?, enabled = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (title.strip(), category.strip() or "General", keywords.strip(), content.strip(), 1 if enabled else 0, now, kb_id),
+            )
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute("SELECT * FROM knowledge_base WHERE id = ?", (kb_id,)).fetchone()
+            return dict(row)
+
+    def delete_kb(self, kb_id: int) -> bool:
+        with self.connect() as conn:
+            cur = conn.execute("DELETE FROM knowledge_base WHERE id = ?", (kb_id,))
+            return cur.rowcount > 0
+
+    def upsert_contact(self, platform: str, external_id: str, display_name: str = "") -> dict[str, Any]:
+        now = utc_now()
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM contacts WHERE platform = ? AND external_id = ?",
+                (platform, external_id),
+            ).fetchone()
+            if row:
+                name_to_use = display_name.strip() or row["display_name"] or external_id
+                conn.execute(
+                    "UPDATE contacts SET display_name = ?, last_message_at = ? WHERE id = ?",
+                    (name_to_use, now, row["id"]),
+                )
+                updated = conn.execute("SELECT * FROM contacts WHERE id = ?", (row["id"],)).fetchone()
+                return dict(updated)
+            cur = conn.execute(
+                """
+                INSERT INTO contacts (platform, external_id, display_name, ai_paused, last_message_at, created_at)
+                VALUES (?, ?, ?, 0, ?, ?)
+                """,
+                (platform, external_id, display_name.strip() or external_id, now, now),
+            )
+            created = conn.execute("SELECT * FROM contacts WHERE id = ?", (cur.lastrowid,)).fetchone()
+            return dict(created)
+
+    def get_contact(self, contact_id: int) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM contacts WHERE id = ?", (contact_id,)).fetchone()
+            return dict(row) if row else None
+
+    def list_contacts(self, platform: str | None = None, search: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        sql = """
+            SELECT c.*,
+                   (SELECT content FROM messages m WHERE m.contact_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_message,
+                   (SELECT COUNT(*) FROM messages m WHERE m.contact_id = c.id) AS message_count
+            FROM contacts c
+            WHERE 1=1
+        """
+        params: list[Any] = []
+        if platform in ("whatsapp", "messenger"):
+            sql += " AND c.platform = ?"
+            params.append(platform)
+        if search:
+            sql += " AND (c.display_name LIKE ? OR c.external_id LIKE ?)"
+            like = f"%{search.strip()}%"
+            params.extend([like, like])
+        sql += " ORDER BY c.last_message_at DESC LIMIT ?"
+        params.append(limit)
+        with self.connect() as conn:
+            return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+    def set_contact_ai_paused(self, contact_id: int, paused: bool) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            cur = conn.execute(
+                "UPDATE contacts SET ai_paused = ? WHERE id = ?",
+                (1 if paused else 0, contact_id),
+            )
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute("SELECT * FROM contacts WHERE id = ?", (contact_id,)).fetchone()
+            return dict(row)
+
+    def message_exists(self, external_msg_id: str | None) -> bool:
+        if not external_msg_id:
+            return False
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM messages WHERE external_msg_id = ?",
+                (external_msg_id,),
+            ).fetchone()
+            return row is not None
+
+    def record_message(
+        self,
+        *,
+        contact_id: int,
+        platform: str,
+        direction: str,
+        sender_type: str,
+        content: str,
+        external_msg_id: str | None = None,
+        status: str = "received",
+        error_detail: str = "",
+        tokens_used: int = 0,
+        latency_ms: int = 0,
+    ) -> dict[str, Any]:
+        now = utc_now()
+        with self.connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO messages (
+                    contact_id, platform, direction, sender_type, external_msg_id,
+                    content, status, error_detail, tokens_used, latency_ms, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    contact_id,
+                    platform,
+                    direction,
+                    sender_type,
+                    external_msg_id,
+                    content,
+                    status,
+                    error_detail,
+                    tokens_used,
+                    latency_ms,
+                    now,
+                ),
+            )
+            conn.execute("UPDATE contacts SET last_message_at = ? WHERE id = ?", (now, contact_id))
+            row = conn.execute("SELECT * FROM messages WHERE id = ?", (cur.lastrowid,)).fetchone()
+            return dict(row)
+
+    def get_contact_messages(self, contact_id: int, limit: int = 50) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM (
+                    SELECT * FROM messages
+                    WHERE contact_id = ?
+                    ORDER BY id DESC
+                    LIMIT ?
+                ) sub
+                ORDER BY id ASC
+                """,
+                (contact_id, limit),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def add_webhook_log(self, platform: str, event_type: str, status_code: int, summary: str) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO webhook_logs (platform, event_type, status_code, summary, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (platform, event_type, status_code, summary[:500], utc_now()),
+            )
+            conn.execute(
+                """
+                DELETE FROM webhook_logs
+                WHERE id NOT IN (SELECT id FROM webhook_logs ORDER BY id DESC LIMIT 1000)
+                """
+            )
+
+    def list_webhook_logs(self, limit: int = 50) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM webhook_logs ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_monthly_whatsapp_outbound_count(self) -> int:
+        prefix = f"{month_prefix_utc()}%"
+        with self.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT COUNT(*) AS cnt FROM messages
+                WHERE platform = 'whatsapp' AND direction = 'outbound'
+                  AND status = 'sent' AND created_at LIKE ?
+                """,
+                (prefix,),
+            ).fetchone()
+            return int(row["cnt"])
+
+    def get_stats(self) -> dict[str, Any]:
+        today = f"{day_prefix_utc()}%"
+        month = f"{month_prefix_utc()}%"
+        with self.connect() as conn:
+            total_contacts = int(conn.execute("SELECT COUNT(*) AS c FROM contacts").fetchone()["c"])
+            paused_contacts = int(conn.execute("SELECT COUNT(*) AS c FROM contacts WHERE ai_paused = 1").fetchone()["c"])
+            today_inbound = int(
+                conn.execute(
+                    "SELECT COUNT(*) AS c FROM messages WHERE direction = 'inbound' AND created_at LIKE ?",
+                    (today,),
+                ).fetchone()["c"]
+            )
+            today_ai_replies = int(
+                conn.execute(
+                    "SELECT COUNT(*) AS c FROM messages WHERE sender_type = 'ai' AND status = 'sent' AND created_at LIKE ?",
+                    (today,),
+                ).fetchone()["c"]
+            )
+            today_human_replies = int(
+                conn.execute(
+                    "SELECT COUNT(*) AS c FROM messages WHERE sender_type = 'human' AND status = 'sent' AND created_at LIKE ?",
+                    (today,),
+                ).fetchone()["c"]
+            )
+            failed_month = int(
+                conn.execute(
+                    "SELECT COUNT(*) AS c FROM messages WHERE status = 'failed' AND created_at LIKE ?",
+                    (month,),
+                ).fetchone()["c"]
+            )
+            wa_month_sent = int(
+                conn.execute(
+                    """
+                    SELECT COUNT(*) AS c FROM messages
+                    WHERE platform = 'whatsapp' AND direction = 'outbound'
+                      AND status = 'sent' AND created_at LIKE ?
+                    """,
+                    (month,),
+                ).fetchone()["c"]
+            )
+            fb_month_sent = int(
+                conn.execute(
+                    """
+                    SELECT COUNT(*) AS c FROM messages
+                    WHERE platform = 'messenger' AND direction = 'outbound'
+                      AND status = 'sent' AND created_at LIKE ?
+                    """,
+                    (month,),
+                ).fetchone()["c"]
+            )
+            avg_latency_row = conn.execute(
+                "SELECT AVG(latency_ms) AS avg_ms FROM messages WHERE sender_type = 'ai' AND latency_ms > 0 AND created_at LIKE ?",
+                (month,),
+            ).fetchone()
+            avg_latency_ms = int(avg_latency_row["avg_ms"] or 0)
+            kb_active = int(conn.execute("SELECT COUNT(*) AS c FROM knowledge_base WHERE enabled = 1").fetchone()["c"])
+
+        settings = self.get_all_settings(masked=True)
+        wa_quota = int(settings.get("whatsapp_monthly_quota") or "1000")
+        return {
+            "total_contacts": total_contacts,
+            "paused_contacts": paused_contacts,
+            "today_inbound": today_inbound,
+            "today_ai_replies": today_ai_replies,
+            "today_human_replies": today_human_replies,
+            "failed_month": failed_month,
+            "wa_month_sent": wa_month_sent,
+            "wa_monthly_quota": wa_quota,
+            "fb_month_sent": fb_month_sent,
+            "avg_latency_ms": avg_latency_ms,
+            "kb_active": kb_active,
+            "ai_master_enabled": settings.get("ai_master_enabled") == "true",
+            "whatsapp_enabled": settings.get("whatsapp_enabled") == "true",
+            "messenger_enabled": settings.get("messenger_enabled") == "true",
+        }

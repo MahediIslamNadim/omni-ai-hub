@@ -1,0 +1,421 @@
+/* OmniAI Hub — Frontend Controller */
+const state = {
+  needsSetup: false,
+  settings: {},
+  selectedContactId: null,
+  selectedContact: null,
+  kbItems: [],
+  pollTimer: null,
+};
+
+const TAB_META = {
+  overview: ["Overview", "Real-time control over WhatsApp Business & Facebook Messenger AI"],
+  inbox: ["Unified Inbox", "Monitor live conversations, pause AI, and reply manually"],
+  "ai-studio": ["AI & Prompt Studio", "Configure your LLM endpoint, persona, and run live tests"],
+  kb: ["Knowledge Base", "Manage verified business facts, pricing, and policies for AI"],
+  channels: ["Meta Channels", "Configure WhatsApp Cloud API, Facebook Page, and Webhook security"],
+};
+
+async function api(path, options = {}) {
+  const res = await fetch(path, {
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+    ...options,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.detail || `Request failed (${res.status})`);
+  }
+  return data;
+}
+
+function showToast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.remove("hidden");
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => el.classList.add("hidden"), 3200);
+}
+
+function esc(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+async function checkAuth() {
+  const st = await api("/api/auth/status");
+  state.needsSetup = st.needs_setup;
+  const overlay = document.getElementById("auth-overlay");
+  const shell = document.getElementById("app-shell");
+
+  if (!st.authenticated) {
+    overlay.classList.remove("hidden");
+    shell.classList.add("hidden");
+    document.getElementById("auth-subtitle").textContent = st.needs_setup
+      ? "First-run setup: create your production admin account"
+      : "Sign in to manage your WhatsApp & Messenger AI";
+    document.getElementById("auth-submit-btn").textContent = st.needs_setup ? "Create Admin Account" : "Sign In";
+    return;
+  }
+
+  overlay.classList.add("hidden");
+  shell.classList.remove("hidden");
+  document.getElementById("logged-in-user").textContent = st.username || "admin";
+  document.getElementById("webhook-url-display").textContent = `${window.location.origin}/webhook`;
+  await loadAllData();
+  if (!state.pollTimer) {
+    state.pollTimer = setInterval(() => {
+      loadStatsAndLogs().catch(() => {});
+      if (document.getElementById("tab-inbox").classList.contains("active")) {
+        loadContacts().catch(() => {});
+        if (state.selectedContactId) loadThread(state.selectedContactId).catch(() => {});
+      }
+    }, 10000);
+  }
+}
+
+document.getElementById("auth-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const errEl = document.getElementById("auth-error");
+  errEl.classList.add("hidden");
+  const username = document.getElementById("auth-username").value.trim();
+  const password = document.getElementById("auth-password").value;
+  try {
+    await api(state.needsSetup ? "/api/auth/setup" : "/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ username, password }),
+    });
+    await checkAuth();
+  } catch (err) {
+    errEl.textContent = err.message;
+    errEl.classList.remove("hidden");
+  }
+});
+
+document.getElementById("logout-btn").addEventListener("click", async () => {
+  await api("/api/auth/logout", { method: "POST" });
+  clearInterval(state.pollTimer);
+  state.pollTimer = null;
+  await checkAuth();
+});
+
+document.querySelectorAll(".nav-item").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const tab = btn.dataset.tab;
+    document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b === btn));
+    document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tab}`));
+    document.getElementById("page-title").textContent = TAB_META[tab][0];
+    document.getElementById("page-desc").textContent = TAB_META[tab][1];
+    if (tab === "inbox") loadContacts().catch(() => {});
+    if (tab === "kb") loadKB().catch(() => {});
+  });
+});
+
+document.getElementById("refresh-btn").addEventListener("click", () => loadAllData());
+
+async function loadAllData() {
+  await Promise.all([loadSettings(), loadStatsAndLogs(), loadKB(), loadContacts()]);
+}
+
+async function loadSettings() {
+  const s = await api("/api/settings");
+  state.settings = s;
+  document.getElementById("sidebar-biz-name").textContent = s.business_name || "OmniAI Hub";
+  document.getElementById("master-ai-toggle").checked = s.ai_master_enabled === "true";
+  document.getElementById("toggle-wa").checked = s.whatsapp_enabled === "true";
+  document.getElementById("toggle-fb").checked = s.messenger_enabled === "true";
+
+  for (const formId of ["ai-settings-form", "meta-settings-form"]) {
+    const form = document.getElementById(formId);
+    for (const [k, v] of Object.entries(s)) {
+      const input = form.elements.namedItem(k);
+      if (input) input.value = v ?? "";
+    }
+  }
+}
+
+async function loadStatsAndLogs() {
+  const [st, logs] = await Promise.all([api("/api/stats"), api("/api/logs?limit=30")]);
+  document.getElementById("kpi-inbound").textContent = st.today_inbound;
+  document.getElementById("kpi-ai-replies").textContent = st.today_ai_replies;
+  document.getElementById("kpi-paused").textContent = st.paused_contacts;
+  document.getElementById("kpi-latency").textContent = `${st.avg_latency_ms} ms`;
+
+  const pct = Math.min(100, Math.round((st.wa_month_sent / Math.max(1, st.wa_monthly_quota)) * 100));
+  document.getElementById("wa-quota-text").textContent = `${st.wa_month_sent} / ${st.wa_monthly_quota}`;
+  const bar = document.getElementById("wa-quota-bar");
+  bar.style.width = `${pct}%`;
+  bar.style.background = pct >= 90 ? "var(--danger)" : pct >= 70 ? "var(--amber)" : "var(--primary)";
+
+  document.getElementById("fb-month-count").textContent = st.fb_month_sent;
+  document.getElementById("failed-month-count").textContent = st.failed_month;
+  document.getElementById("kb-active-count").textContent = st.kb_active;
+
+  const logsEl = document.getElementById("logs-list");
+  if (!logs.length) {
+    logsEl.innerHTML = `<div class="empty-state">No webhook events recorded yet.</div>`;
+    return;
+  }
+  logsEl.innerHTML = logs
+    .map(
+      (l) => `
+      <div class="log-item">
+        <div class="log-top">
+          <span><span class="badge ${l.status_code < 400 ? "badge-ok" : "badge-err"}">${esc(l.platform)} &middot; ${esc(l.event_type)}</span></span>
+          <span class="muted small">${esc(l.created_at)}</span>
+        </div>
+        <div>${esc(l.summary)}</div>
+      </div>`
+    )
+    .join("");
+}
+
+async function updateQuickToggle(key, checked, label) {
+  await api("/api/settings", { method: "PUT", body: JSON.stringify({ [key]: checked ? "true" : "false" }) });
+  showToast(`${label} ${checked ? "enabled" : "paused"}`);
+}
+document.getElementById("master-ai-toggle").addEventListener("change", (e) => updateQuickToggle("ai_master_enabled", e.target.checked, "Master AI"));
+document.getElementById("toggle-wa").addEventListener("change", (e) => updateQuickToggle("whatsapp_enabled", e.target.checked, "WhatsApp AI"));
+document.getElementById("toggle-fb").addEventListener("change", (e) => updateQuickToggle("messenger_enabled", e.target.checked, "Messenger AI"));
+
+function collectForm(form) {
+  const out = {};
+  new FormData(form).forEach((v, k) => { out[k] = v; });
+  return out;
+}
+
+document.getElementById("ai-settings-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await api("/api/settings", { method: "PUT", body: JSON.stringify(collectForm(e.target)) });
+    await loadSettings();
+    showToast("AI & Prompt settings saved.");
+  } catch (err) {
+    showToast(err.message);
+  }
+});
+
+document.getElementById("meta-settings-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await api("/api/settings", { method: "PUT", body: JSON.stringify(collectForm(e.target)) });
+    await loadSettings();
+    showToast("Meta credentials encrypted and saved.");
+  } catch (err) {
+    showToast(err.message);
+  }
+});
+
+document.getElementById("copy-webhook-btn").addEventListener("click", async () => {
+  const url = document.getElementById("webhook-url-display").textContent;
+  await navigator.clipboard.writeText(url);
+  showToast("Webhook URL copied!");
+});
+
+document.getElementById("rotate-verify-btn").addEventListener("click", async () => {
+  const res = await api("/api/settings/rotate-verify-token", { method: "POST" });
+  document.getElementById("meta-verify-token").value = res.meta_verify_token;
+  showToast("Verify Token rotated. Update it in Meta Developer Portal.");
+});
+
+document.getElementById("test-llm-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = document.getElementById("test-llm-btn");
+  const msg = document.getElementById("test-llm-input").value.trim();
+  const box = document.getElementById("test-llm-result");
+  btn.disabled = true;
+  btn.textContent = "Testing...";
+  try {
+    const res = await api("/api/test-llm", { method: "POST", body: JSON.stringify({ message: msg }) });
+    box.classList.remove("hidden");
+    const kbNote = res.matched_kb.length ? ` | KB Used: ${res.matched_kb.join(", ")}` : "";
+    document.getElementById("test-llm-meta").textContent = `${res.latency_ms} ms | ${res.tokens_used} tokens${kbNote}`;
+    document.getElementById("test-llm-reply").textContent = res.reply;
+  } catch (err) {
+    box.classList.remove("hidden");
+    document.getElementById("test-llm-meta").textContent = "Error";
+    document.getElementById("test-llm-reply").textContent = err.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Run Live Test";
+  }
+});
+
+async function loadKB() {
+  state.kbItems = await api("/api/kb");
+  const list = document.getElementById("kb-list");
+  if (!state.kbItems.length) {
+    list.innerHTML = `<div class="empty-state">No knowledge base entries yet. Add your products, prices, or FAQs.</div>`;
+    return;
+  }
+  list.innerHTML = state.kbItems
+    .map(
+      (item) => `
+      <div class="kb-card">
+        <div class="kb-card-top">
+          <div>
+            <strong>${esc(item.title)}</strong>
+            <span class="badge ${item.enabled ? "badge-ok" : "badge-paused"}">${item.enabled ? "Active" : "Disabled"}</span>
+            <div class="muted small">${esc(item.category)} ${item.keywords ? "&middot; " + esc(item.keywords) : ""}</div>
+          </div>
+          <div class="kb-actions">
+            <button class="btn btn-secondary btn-sm" onclick="editKB(${item.id})">Edit</button>
+            <button class="btn btn-danger btn-sm" onclick="deleteKB(${item.id})">Delete</button>
+          </div>
+        </div>
+        <p class="small" style="margin: 8px 0 0; white-space: pre-wrap;">${esc(item.content)}</p>
+      </div>`
+    )
+    .join("");
+}
+
+window.editKB = (id) => {
+  const item = state.kbItems.find((x) => x.id === id);
+  if (!item) return;
+  document.getElementById("kb-id").value = item.id;
+  document.getElementById("kb-title").value = item.title;
+  document.getElementById("kb-category").value = item.category;
+  document.getElementById("kb-keywords").value = item.keywords;
+  document.getElementById("kb-content").value = item.content;
+  document.getElementById("kb-enabled").checked = Boolean(item.enabled);
+  document.getElementById("kb-form-title").textContent = "Edit Knowledge Base Entry";
+  document.getElementById("kb-reset-btn").classList.remove("hidden");
+};
+
+window.deleteKB = async (id) => {
+  if (!confirm("Delete this knowledge base entry?")) return;
+  await api(`/api/kb/${id}`, { method: "DELETE" });
+  await loadKB();
+  showToast("Entry deleted.");
+};
+
+function resetKBForm() {
+  document.getElementById("kb-form").reset();
+  document.getElementById("kb-id").value = "";
+  document.getElementById("kb-enabled").checked = true;
+  document.getElementById("kb-form-title").textContent = "Add Knowledge Base Entry";
+  document.getElementById("kb-reset-btn").classList.add("hidden");
+}
+document.getElementById("kb-reset-btn").addEventListener("click", resetKBForm);
+
+document.getElementById("kb-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const id = document.getElementById("kb-id").value;
+  const payload = {
+    title: document.getElementById("kb-title").value.trim(),
+    category: document.getElementById("kb-category").value.trim() || "General",
+    keywords: document.getElementById("kb-keywords").value.trim(),
+    content: document.getElementById("kb-content").value.trim(),
+    enabled: document.getElementById("kb-enabled").checked,
+  };
+  await api(id ? `/api/kb/${id}` : "/api/kb", {
+    method: id ? "PUT" : "POST",
+    body: JSON.stringify(payload),
+  });
+  resetKBForm();
+  await loadKB();
+  showToast("Knowledge Base saved.");
+});
+
+async function loadContacts() {
+  const q = document.getElementById("contact-search").value.trim();
+  const p = document.getElementById("contact-platform-filter").value;
+  const params = new URLSearchParams();
+  if (q) params.set("search", q);
+  if (p) params.set("platform", p);
+  const contacts = await api(`/api/contacts?${params.toString()}`);
+  const list = document.getElementById("contacts-list");
+  if (!contacts.length) {
+    list.innerHTML = `<div class="empty-state">No conversations found.</div>`;
+    return;
+  }
+  list.innerHTML = contacts
+    .map(
+      (c) => `
+      <div class="contact-item ${c.id === state.selectedContactId ? "active" : ""}" onclick="selectContact(${c.id})">
+        <div class="contact-top">
+          <strong>${esc(c.display_name || c.external_id)}</strong>
+          <span>
+            <span class="badge ${c.platform === "whatsapp" ? "badge-wa" : "badge-fb"}">${c.platform === "whatsapp" ? "WA" : "FB"}</span>
+            ${c.ai_paused ? `<span class="badge badge-paused">Human</span>` : ""}
+          </span>
+        </div>
+        <div class="contact-preview">${esc(c.last_message || "")}</div>
+      </div>`
+    )
+    .join("");
+}
+
+document.getElementById("contact-search").addEventListener("input", () => loadContacts());
+document.getElementById("contact-platform-filter").addEventListener("change", () => loadContacts());
+
+window.selectContact = async (contactId) => {
+  state.selectedContactId = contactId;
+  await loadContacts();
+  await loadThread(contactId);
+};
+
+async function loadThread(contactId) {
+  const data = await api(`/api/contacts/${contactId}/messages`);
+  state.selectedContact = data.contact;
+  document.getElementById("thread-empty").classList.add("hidden");
+  document.getElementById("thread-view").classList.remove("hidden");
+
+  document.getElementById("thread-name").textContent = data.contact.display_name || data.contact.external_id;
+  document.getElementById("thread-meta").textContent = `${data.contact.platform.toUpperCase()} • ID: ${data.contact.external_id}`;
+  const btn = document.getElementById("thread-handoff-btn");
+  btn.textContent = data.contact.ai_paused ? "Resume AI Auto-Reply" : "Pause AI (Take Over)";
+  btn.className = data.contact.ai_paused ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm";
+
+  const msgBox = document.getElementById("thread-messages");
+  msgBox.innerHTML = data.messages
+    .map((m) => {
+      const cls = m.direction === "inbound" ? "msg-in" : m.sender_type === "human" ? "msg-human" : "msg-ai";
+      const label = m.direction === "inbound" ? "Customer" : m.sender_type === "human" ? "Human Agent" : "AI";
+      const err = m.status === "failed" ? ` • FAILED: ${esc(m.error_detail)}` : "";
+      return `
+        <div class="msg-bubble ${cls}">
+          <div>${esc(m.content)}</div>
+          <div class="msg-meta">${label} &middot; ${esc(m.created_at)}${err}</div>
+        </div>`;
+    })
+    .join("");
+  msgBox.scrollTop = msgBox.scrollHeight;
+}
+
+document.getElementById("thread-handoff-btn").addEventListener("click", async () => {
+  if (!state.selectedContact) return;
+  const nextPaused = !state.selectedContact.ai_paused;
+  await api(`/api/contacts/${state.selectedContact.id}/toggle-ai`, {
+    method: "POST",
+    body: JSON.stringify({ paused: nextPaused }),
+  });
+  await loadThread(state.selectedContact.id);
+  await loadContacts();
+  showToast(nextPaused ? "AI paused for this customer (Human Takeover active)." : "AI auto-reply resumed.");
+});
+
+document.getElementById("manual-reply-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!state.selectedContactId) return;
+  const input = document.getElementById("manual-reply-input");
+  const text = input.value.trim();
+  if (!text) return;
+  try {
+    await api(`/api/contacts/${state.selectedContactId}/send`, {
+      method: "POST",
+      body: JSON.stringify({ text, pause_ai: true }),
+    });
+    input.value = "";
+    await loadThread(state.selectedContactId);
+    await loadContacts();
+    showToast("Manual reply sent.");
+  } catch (err) {
+    showToast(err.message);
+  }
+});
+
+checkAuth();

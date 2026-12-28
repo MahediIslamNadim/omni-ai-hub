@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OmniAI Hub — Business AI Control Panel</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div id="auth-overlay" class="auth-overlay hidden">
+    <div class="auth-card">
+      <div class="brand-row">
+        <div class="brand-badge">OA</div>
+        <div>
+          <h1>OmniAI Hub</h1>
+          <p class="muted" id="auth-subtitle">Sign in to manage your WhatsApp &amp; Messenger AI</p>
+        </div>
+      </div>
+      <form id="auth-form" autocomplete="on">
+        <label class="field">
+          <span>Admin Username</span>
+          <input type="text" id="auth-username" required minlength="3" placeholder="admin" />
+        </label>
+        <label class="field">
+          <span>Password</span>
+          <input type="password" id="auth-password" required minlength="8" placeholder="Minimum 8 characters" />
+        </label>
+        <p id="auth-error" class="error-text hidden"></p>
+        <button type="submit" class="btn btn-primary btn-full" id="auth-submit-btn">Sign In</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="app-shell" class="app-shell hidden">
+    <aside class="sidebar">
+      <div class="brand-row sidebar-brand">
+        <div class="brand-badge">OA</div>
+        <div>
+          <div class="brand-title" id="sidebar-biz-name">OmniAI Hub</div>
+          <div class="brand-sub">Production Control</div>
+        </div>
+      </div>
+
+      <nav class="nav-list">
+        <button class="nav-item active" data-tab="overview">Overview</button>
+        <button class="nav-item" data-tab="inbox">Unified Inbox</button>
+        <button class="nav-item" data-tab="ai-studio">AI &amp; Prompt Studio</button>
+        <button class="nav-item" data-tab="kb">Knowledge Base</button>
+        <button class="nav-item" data-tab="channels">Meta Channels</button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="user-pill">
+          <span class="dot dot-online"></span>
+          <span id="logged-in-user">admin</span>
+        </div>
+        <button id="logout-btn" class="btn btn-ghost btn-sm">Logout</button>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <header class="topbar">
+        <div>
+          <h2 id="page-title">Overview</h2>
+          <p class="muted" id="page-desc">Real-time control over WhatsApp Business &amp; Facebook Messenger AI</p>
+        </div>
+        <div class="topbar-actions">
+          <label class="switch-pill" title="Master AI Auto-Reply Kill Switch">
+            <input type="checkbox" id="master-ai-toggle" />
+            <span>Master AI</span>
+          </label>
+          <button id="refresh-btn" class="btn btn-secondary btn-sm">Refresh</button>
+        </div>
+      </header>
+
+      <div id="toast" class="toast hidden"></div>
+
+      <section id="tab-overview" class="tab-panel active">
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-label">Inbound Today</div>
+            <div class="kpi-value" id="kpi-inbound">0</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">AI Replies Today</div>
+            <div class="kpi-value accent-green" id="kpi-ai-replies">0</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Human Takeover Active</div>
+            <div class="kpi-value accent-amber" id="kpi-paused">0</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Avg AI Latency</div>
+            <div class="kpi-value" id="kpi-latency">0 ms</div>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <h3>Channel Controls</h3>
+            </div>
+            <div class="channel-row">
+              <div>
+                <strong>WhatsApp Cloud API</strong>
+                <div class="muted small">Auto-reply to incoming WhatsApp messages</div>
+              </div>
+              <label class="toggle">
+                <input type="checkbox" id="toggle-wa" />
+                <span class="slider"></span>
+              </label>
+            </div>
+            <div class="channel-row">
+              <div>
+                <strong>Facebook Page Messenger</strong>
+                <div class="muted small">Auto-reply to incoming Page inbox messages</div>
+              </div>
+              <label class="toggle">
+                <input type="checkbox" id="toggle-fb" />
+                <span class="slider"></span>
+              </label>
+            </div>
+            <div class="quota-box">
+              <div class="quota-header">
+                <span>WhatsApp Monthly Service Replies (Free Tier Tracker)</span>
+                <strong id="wa-quota-text">0 / 1000</strong>
+              </div>
+              <div class="progress-track">
+                <div id="wa-quota-bar" class="progress-fill" style="width: 0%"></div>
+              </div>
+              <div class="muted small">
+                Messenger replies this month: <strong id="fb-month-count">0</strong> &middot;
+                Failed deliveries (month): <strong id="failed-month-count">0</strong> &middot;
+                Active KB articles: <strong id="kb-active-count">0</strong>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>Recent Webhook Audit Logs</h3>
+            </div>
+            <div id="logs-list" class="logs-list">
+              <div class="empty-state">No webhook events recorded yet.</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-inbox" class="tab-panel">
+        <div class="inbox-layout">
+          <div class="inbox-sidebar card">
+            <div class="inbox-filters">
+              <input type="text" id="contact-search" placeholder="Search name or ID..." />
+              <select id="contact-platform-filter">
+                <option value="">All Channels</option>
+                <option value="whatsapp">WhatsApp</option>
+                <option value="messenger">Messenger</option>
+              </select>
+            </div>
+            <div id="contacts-list" class="contacts-list">
+              <div class="empty-state">No conversations yet.</div>
+            </div>
+          </div>
+
+          <div class="inbox-thread card">
+            <div id="thread-empty" class="empty-state full-center">
+              Select a conversation to view messages or take over from AI.
+            </div>
+            <div id="thread-view" class="thread-view hidden">
+              <div class="thread-header">
+                <div>
+                  <h3 id="thread-name">Customer</h3>
+                  <span id="thread-meta" class="muted small"></span>
+                </div>
+                <button id="thread-handoff-btn" class="btn btn-secondary btn-sm">Pause AI (Take Over)</button>
+              </div>
+              <div id="thread-messages" class="thread-messages"></div>
+              <form id="manual-reply-form" class="reply-bar">
+                <input type="text" id="manual-reply-input" placeholder="Write a manual human reply (automatically pauses AI for this customer)..." required />
+                <button type="submit" class="btn btn-primary">Send</button>
+              </form>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-ai-studio" class="tab-panel">
+        <div class="two-col">
+          <form id="ai-settings-form" class="card">
+            <div class="card-header">
+              <h3>LLM Provider &amp; Persona Configuration</h3>
+              <button type="submit" class="btn btn-primary btn-sm">Save AI Settings</button>
+            </div>
+            <label class="field">
+              <span>Business Name</span>
+              <input type="text" name="business_name" required />
+            </label>
+            <label class="field">
+              <span>LLM Base URL (OpenAI-compatible: freellmapi, Gemini, OpenAI, Groq)</span>
+              <input type="url" name="llm_base_url" placeholder="http://127.0.0.1:8000/v1" required />
+            </label>
+            <div class="grid-2">
+              <label class="field">
+                <span>Model Name</span>
+                <input type="text" name="llm_model" placeholder="gemini-2.5-flash" required />
+              </label>
+              <label class="field">
+                <span>LLM API Key (Encrypted at rest)</span>
+                <input type="password" name="llm_api_key" placeholder="Leave masked to keep existing" />
+              </label>
+            </div>
+            <div class="grid-3">
+              <label class="field">
+                <span>Temperature</span>
+                <input type="number" step="0.1" min="0" max="1.5" name="llm_temperature" />
+              </label>
+              <label class="field">
+                <span>Max Tokens</span>
+                <input type="number" min="64" max="4096" name="llm_max_tokens" />
+              </label>
+              <label class="field">
+                <span>History Turns</span>
+                <input type="number" min="2" max="30" name="history_window" />
+              </label>
+            </div>
+            <label class="field">
+              <span>System Prompt (AI Instructions &amp; Tone)</span>
+              <textarea name="system_prompt" rows="6" required></textarea>
+            </label>
+            <label class="field">
+              <span>Fallback Message (Sent if LLM is unreachable)</span>
+              <textarea name="fallback_message" rows="2"></textarea>
+            </label>
+          </form>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>Live AI Sandbox Tester</h3>
+            </div>
+            <p class="muted small">Test your current System Prompt, LLM endpoint, and active Knowledge Base without sending a live Meta message.</p>
+            <form id="test-llm-form">
+              <label class="field">
+                <span>Simulated Customer Message</span>
+                <textarea id="test-llm-input" rows="4" placeholder="Example: আপনাদের সার্ভিস চার্জ কত এবং ডেলিভারি কয়দিন লাগে?" required></textarea>
+              </label>
+              <button type="submit" class="btn btn-primary" id="test-llm-btn">Run Live Test</button>
+            </form>
+            <div id="test-llm-result" class="sandbox-output hidden">
+              <div class="sandbox-meta" id="test-llm-meta"></div>
+              <pre id="test-llm-reply"></pre>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-kb" class="tab-panel">
+        <div class="two-col">
+          <form id="kb-form" class="card">
+            <div class="card-header">
+              <h3 id="kb-form-title">Add Knowledge Base Entry</h3>
+              <button type="button" id="kb-reset-btn" class="btn btn-ghost btn-sm hidden">Cancel Edit</button>
+            </div>
+            <input type="hidden" id="kb-id" />
+            <label class="field">
+              <span>Title</span>
+              <input type="text" id="kb-title" placeholder="e.g., Delivery Charge &amp; Timing" required />
+            </label>
+            <div class="grid-2">
+              <label class="field">
+                <span>Category</span>
+                <input type="text" id="kb-category" placeholder="Pricing, FAQ, Policy" value="General" />
+              </label>
+              <label class="field">
+                <span>Trigger Keywords (Bengali / English)</span>
+                <input type="text" id="kb-keywords" placeholder="price, dam, delivery, charge, দাম" />
+              </label>
+            </div>
+            <label class="field">
+              <span>Verified Facts / Answer Details</span>
+              <textarea id="kb-content" rows="6" placeholder="Write exact prices, rules, or service details..." required></textarea>
+            </label>
+            <label class="checkbox-row">
+              <input type="checkbox" id="kb-enabled" checked />
+              <span>Enabled (AI will use this entry)</span>
+            </label>
+            <button type="submit" class="btn btn-primary">Save Entry</button>
+          </form>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>Active Business Knowledge</h3>
+            </div>
+            <div id="kb-list" class="kb-list">
+              <div class="empty-state">No knowledge base entries yet. Add your products, prices, or FAQs.</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-channels" class="tab-panel">
+        <form id="meta-settings-form" class="card narrow-card">
+          <div class="card-header">
+            <h3>Meta Webhook &amp; Channel Credentials</h3>
+            <button type="submit" class="btn btn-primary btn-sm">Save Credentials</button>
+          </div>
+
+          <div class="webhook-box">
+            <div class="small muted">Callback URL (Paste into Meta Developer Portal &rarr; Webhooks)</div>
+            <div class="copy-row">
+              <code id="webhook-url-display">https://your-domain/webhook</code>
+              <button type="button" id="copy-webhook-btn" class="btn btn-secondary btn-sm">Copy</button>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <label class="field">
+              <span>Meta Verify Token</span>
+              <div class="copy-row">
+                <input type="text" name="meta_verify_token" id="meta-verify-token" readonly />
+                <button type="button" id="rotate-verify-btn" class="btn btn-secondary btn-sm">Rotate</button>
+              </div>
+            </label>
+            <label class="field">
+              <span>Meta App Secret (HMAC-SHA256 Security)</span>
+              <input type="password" name="meta_app_secret" placeholder="Encrypted in SQLite" />
+            </label>
+          </div>
+
+          <h4 class="section-sub">WhatsApp Business Cloud API</h4>
+          <div class="grid-2">
+            <label class="field">
+              <span>Phone Number ID</span>
+              <input type="text" name="whatsapp_phone_number_id" placeholder="e.g., 109283746501234" />
+            </label>
+            <label class="field">
+              <span>Permanent System User Access Token</span>
+              <input type="password" name="whatsapp_access_token" placeholder="EAA..." />
+            </label>
+          </div>
+          <div class="grid-2">
+            <label class="field">
+              <span>Monthly Free Service Reply Quota</span>
+              <input type="number" name="whatsapp_monthly_quota" min="100" max="100000" />
+            </label>
+            <label class="field">
+              <span>Hard-Pause AI When Quota Reached</span>
+              <select name="whatsapp_enforce_quota">
+                <option value="false">No (Track &amp; Alert Only)</option>
+                <option value="true">Yes (Pause WhatsApp AI at Limit)</option>
+              </select>
+            </label>
+          </div>
+
+          <h4 class="section-sub">Facebook Page Messenger API</h4>
+          <div class="grid-2">
+            <label class="field">
+              <span>Facebook Page ID</span>
+              <input type="text" name="messenger_page_id" placeholder="e.g., 102938475612345" />
+            </label>
+            <label class="field">
+              <span>Page Access Token</span>
+              <input type="password" name="messenger_page_token" placeholder="EAA..." />
+            </label>
+          </div>
+        </form>
+      </section>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

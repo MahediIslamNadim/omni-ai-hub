@@ -1,2 +1,48 @@
-# omni-ai-hub
-Production self-hosted WhatsApp Cloud API &amp; Facebook Messenger AI Auto-Reply Control Panel for Ubuntu VPS (FastAPI + SQLite WAL + Nginx/systemd)
+# OmniAI Hub — Production WhatsApp & Facebook Messenger AI Control Panel
+
+Self-hosted, Docker-free (`venv` + `systemd` + `Nginx`) production web application for Ubuntu VPS to manage AI auto-replies for **WhatsApp Business Cloud API** and **Facebook Page Messenger** from a single browser dashboard.
+
+## Key Production Features
+- **Zero-SSH Configuration:** Manage System Prompt, Knowledge Base, LLM endpoint (`freellmapi`, Gemini OpenAI-compatible API, OpenAI, Groq), and Meta tokens directly in the Web UI.
+- **Security Built In:** `scrypt` admin password hashing, HMAC-signed HTTP-only session cookies, Fernet encryption-at-rest for all API tokens in SQLite WAL, and strict Meta `X-Hub-Signature-256` webhook payload validation.
+- **Async Non-Blocking Webhooks:** Returns `200 OK` to Meta immediately (< 50ms) and processes AI replies in background tasks with automatic message deduplication.
+- **Unified Inbox & Human Takeover:** Monitor WhatsApp & Messenger chats in one screen, pause AI per customer, and send manual replies directly from the dashboard.
+- **WhatsApp Quota Guard:** Tracks monthly WhatsApp service replies against Meta's 1,000 free monthly service replies tier (with optional hard cap).
+
+## Ubuntu VPS Deployment (No Docker)
+
+1. **Clone the repository** onto your Ubuntu VPS:
+   ```bash
+   git clone https://github.com/MahediIslamNadim/omni-ai-hub.git ~/omni-ai-hub
+   cd ~/omni-ai-hub
+   ```
+
+2. **Point a subdomain DNS `A` record** (e.g., `ai.yourdomain.com`) to your VPS IPv4 address.
+
+3. **Run the production installer** (creates `venv`, installs dependencies, enables `systemd` service, and configures `Nginx`):
+   ```bash
+   sudo bash deploy/install_ubuntu.sh ai.yourdomain.com
+   ```
+
+4. **Enable HTTPS SSL** (mandatory for Meta Webhooks):
+   ```bash
+   sudo certbot --nginx -d ai.yourdomain.com
+   ```
+
+5. **Open `https://ai.yourdomain.com`** in your browser:
+   - Create your admin username and password (First-Run Setup).
+   - Go to **AI & Prompt Studio** -> enter your `freellmapi` URL (e.g., `http://127.0.0.1:8000/v1`) or Gemini OpenAI-compatible URL (`https://generativelanguage.googleapis.com/v1beta/openai/`), model name, and system prompt -> click **Run Live Test**.
+   - Go to **Knowledge Base** -> add your business services, prices, and FAQs.
+   - Go to **Meta Channels** -> copy the **Callback URL** and **Verify Token**, paste them into Meta Developer Portal (WhatsApp & Messenger Webhooks), and save your App Secret, Phone Number ID, Page ID, and Access Tokens.
+
+## Useful Service Commands
+```bash
+sudo systemctl status omni-ai-hub
+sudo journalctl -u omni-ai-hub -f
+sudo systemctl restart omni-ai-hub
+```
+
+## Running Automated Tests
+```bash
+venv/bin/pytest -v
+```
