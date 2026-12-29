@@ -1,9 +1,9 @@
-"""Inbound Meta webhook parser and async AI auto-reply pipeline with debouncing."""
+"""Inbound Meta webhook parser and async AI auto-reply pipeline with debouncing & multimodal media."""
 
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from app import llm_client, meta_client
@@ -16,16 +16,40 @@ logger = logging.getLogger("omni_ai_hub.processor")
 
 
 @dataclass
+class MediaAttachment:
+    kind: str  # "image" | "audio"
+    media_id: str = ""
+    url: str = ""
+    mime_type: str = ""
+
+
+@dataclass
 class InboundMessage:
     platform: str  # "whatsapp" | "messenger"
     sender_id: str
     sender_name: str
     external_msg_id: str
     text: str
+    attachments: list[MediaAttachment] = field(default_factory=list)
+
+
+def _format_stored_content(item: InboundMessage) -> str:
+    """Format customer message text + media tags for readable Unified Inbox history."""
+    tags: list[str] = []
+    for att in item.attachments:
+        if att.kind == "image":
+            tags.append("[Image]")
+        elif att.kind == "audio":
+            tags.append("[Voice Note]")
+    prefix = " ".join(tags)
+    body = item.text.strip()
+    if prefix and body:
+        return f"{prefix} {body}"
+    return prefix or body
 
 
 def extract_meta_messages(payload: dict[str, Any]) -> list[InboundMessage]:
-    """Parse both WhatsApp Business Account and Facebook Page Messenger webhook payloads."""
+    """Parse WhatsApp Business Account and Facebook Page Messenger payloads (text, image, voice note)."""
     extracted: list[InboundMessage] = []
     obj_type = payload.get("object", "")
 
@@ -45,6 +69,8 @@ def extract_meta_messages(payload: dict[str, Any]) -> list[InboundMessage]:
                     sender_id = msg.get("from") or ""
                     msg_type = msg.get("type") or ""
                     text = ""
+                    attachments: list[MediaAttachment] = []
+
                     if msg_type == "text":
                         text = ((msg.get("text") or {}).get("body") or "").strip()
                     elif msg_type == "button":
@@ -54,7 +80,31 @@ def extract_meta_messages(payload: dict[str, Any]) -> list[InboundMessage]:
                         btn_reply = interactive.get("button_reply") or {}
                         list_reply = interactive.get("list_reply") or {}
                         text = (btn_reply.get("title") or list_reply.get("title") or "").strip()
-                    if sender_id and text:
+                    elif msg_type == "image":
+                        img_obj = msg.get("image") or {}
+                        media_id = str(img_obj.get("id") or "").strip()
+                        text = (img_obj.get("caption") or "").strip()
+                        if media_id:
+                            attachments.append(
+                                MediaAttachment(
+                                    kind="image",
+                                    media_id=media_id,
+                                    mime_type=str(img_obj.get("mime_type") or "image/jpeg"),
+                                )
+                            )
+                    elif msg_type == "audio":
+                        aud_obj = msg.get("audio") or {}
+                        media_id = str(aud_obj.get("id") or "").strip()
+                        if media_id:
+                            attachments.append(
+                                MediaAttachment(
+                                    kind="audio",
+                                    media_id=media_id,
+                                    mime_type=str(aud_obj.get("mime_type") or "audio/ogg"),
+                                )
+                            )
+
+                    if sender_id and (text or attachments):
                         extracted.append(
                             InboundMessage(
                                 platform="whatsapp",
@@ -62,6 +112,7 @@ def extract_meta_messages(payload: dict[str, Any]) -> list[InboundMessage]:
                                 sender_name=contacts_map.get(sender_id, sender_id),
                                 external_msg_id=msg_id,
                                 text=text,
+                                attachments=attachments,
                             )
                         )
 
@@ -77,7 +128,22 @@ def extract_meta_messages(payload: dict[str, Any]) -> list[InboundMessage]:
                 text = (message_obj.get("text") or "").strip()
                 if not text and event.get("postback"):
                     text = (event["postback"].get("title") or event["postback"].get("payload") or "").strip()
-                if sender_id and text:
+
+                attachments: list[MediaAttachment] = []
+                for att in message_obj.get("attachments") or []:
+                    att_type = (att.get("type") or "").lower()
+                    att_url = ((att.get("payload") or {}).get("url") or "").strip()
+                    if att_type in ("image", "audio") and att_url:
+                        default_mime = "image/jpeg" if att_type == "image" else "audio/mp4"
+                        attachments.append(
+                            MediaAttachment(
+                                kind=att_type,
+                                url=att_url,
+                                mime_type=default_mime,
+                            )
+                        )
+
+                if sender_id and (text or attachments):
                     extracted.append(
                         InboundMessage(
                             platform="messenger",
@@ -85,6 +151,7 @@ def extract_meta_messages(payload: dict[str, Any]) -> list[InboundMessage]:
                             sender_name=f"FB User {sender_id[-6:]}",
                             external_msg_id=msg_id,
                             text=text,
+                            attachments=attachments,
                         )
                     )
 
@@ -104,10 +171,74 @@ def ingest_inbound_message(db: Database, item: InboundMessage) -> dict[str, Any]
         direction="inbound",
         sender_type="customer",
         external_msg_id=item.external_msg_id or None,
-        content=item.text,
+        content=_format_stored_content(item),
         status="received",
     )
     return contact
+
+
+async def _download_inbound_media(
+    db: Database,
+    item: InboundMessage,
+    settings: dict[str, str],
+) -> list[dict[str, Any]]:
+    """Download attached images/voice notes from Meta Media API within configured MB limit."""
+    if not item.attachments:
+        return []
+
+    if settings.get("multimodal_enabled", "true") != "true":
+        db.add_webhook_log(
+            item.platform,
+            "media_skipped",
+            200,
+            f"Skipped {len(item.attachments)} media attachment(s) because multimodal mode is OFF",
+        )
+        return []
+
+    try:
+        max_mb = max(1, min(20, int(settings.get("multimodal_max_mb") or "10")))
+    except ValueError:
+        max_mb = 10
+    max_bytes = max_mb * 1024 * 1024
+
+    downloaded: list[dict[str, Any]] = []
+    for att in item.attachments[:4]:  # cap to 4 attachments per merged turn
+        try:
+            if item.platform == "whatsapp" and att.media_id:
+                data, mime = await meta_client.download_whatsapp_media(
+                    media_id=att.media_id,
+                    access_token=settings.get("whatsapp_access_token", ""),
+                    fallback_mime=att.mime_type or ("image/jpeg" if att.kind == "image" else "audio/ogg"),
+                    max_bytes=max_bytes,
+                )
+            elif item.platform == "messenger" and att.url:
+                data, mime = await meta_client.download_messenger_media(
+                    media_url=att.url,
+                    fallback_mime=att.mime_type or ("image/jpeg" if att.kind == "image" else "audio/mp4"),
+                    max_bytes=max_bytes,
+                )
+            else:
+                continue
+
+            downloaded.append({"kind": att.kind, "mime_type": mime, "data_bytes": data})
+        except Exception as exc:
+            logger.warning("Failed to download %s media (%s): %s", item.platform, att.kind, exc)
+            db.add_webhook_log(
+                item.platform,
+                "media_error",
+                502,
+                f"Failed to download {att.kind}: {str(exc)[:200]}",
+            )
+
+    if downloaded:
+        kinds = ", ".join(m["kind"] for m in downloaded)
+        db.add_webhook_log(
+            item.platform,
+            "media_downloaded",
+            200,
+            f"Downloaded {len(downloaded)} media attachment(s) ({kinds}) for multimodal AI",
+        )
+    return downloaded
 
 
 async def dispatch_ai_reply(
@@ -168,6 +299,11 @@ async def dispatch_ai_reply(
             recipient_psid=item.sender_id,
         )
 
+    media_items = await _download_inbound_media(db, item, settings)
+    if not item.text.strip() and not media_items:
+        # Media-only message where multimodal is disabled or download failed
+        return
+
     history_limit = max(2, min(30, int(settings.get("history_window") or "10")))
     full_history = db.get_contact_messages(contact["id"], limit=history_limit + merged_count)
     # Exclude the current burst tail so the merged text is sent cleanly as the latest user turn
@@ -181,12 +317,15 @@ async def dispatch_ai_reply(
     provider_used = "primary"
 
     try:
-        llm_res = await llm_client.generate_ai_reply(
-            settings=settings,
-            kb_entries=kb_entries,
-            history=prior_history[-history_limit:],
-            user_message=item.text,
-        )
+        llm_kwargs: dict[str, Any] = {
+            "settings": settings,
+            "kb_entries": kb_entries,
+            "history": prior_history[-history_limit:],
+            "user_message": item.text,
+        }
+        if media_items:
+            llm_kwargs["media_items"] = media_items
+        llm_res = await llm_client.generate_ai_reply(**llm_kwargs)
         reply_text = llm_res.reply_text
         tokens_used = llm_res.tokens_used
         latency_ms = llm_res.latency_ms
@@ -244,12 +383,13 @@ async def dispatch_ai_reply(
             latency_ms=latency_ms,
         )
         merge_tag = f", merged {merged_count} msgs" if merged_count > 1 else ""
+        media_tag = f", {len(media_items)} media" if media_items else ""
         fallback_tag = ", via fallback LLM" if provider_used == "fallback" else ""
         db.add_webhook_log(
             item.platform,
             "ai_reply_sent",
             200,
-            f"Replied to {contact['display_name']} ({latency_ms}ms, {tokens_used} tok{merge_tag}{fallback_tag})",
+            f"Replied to {contact['display_name']} ({latency_ms}ms, {tokens_used} tok{merge_tag}{media_tag}{fallback_tag})",
         )
     except Exception as exc:
         logger.exception("Meta delivery failure for contact %s: %s", contact["id"], exc)

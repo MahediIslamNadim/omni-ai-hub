@@ -1,10 +1,12 @@
-"""Meta Graph API client for WhatsApp Cloud API and Facebook Messenger Send API."""
+"""Meta Graph API client for WhatsApp Cloud API, Messenger Send API, and Media Downloads."""
 
 from __future__ import annotations
 
 import httpx
 
 from app.config import META_GRAPH_VERSION
+
+DEFAULT_MAX_MEDIA_BYTES = 10 * 1024 * 1024  # 10 MB
 
 
 def _chunk_text(text: str, max_len: int) -> list[str]:
@@ -25,6 +27,12 @@ def _chunk_text(text: str, max_len: int) -> list[str]:
         chunks.append(text[:split_at].strip())
         text = text[split_at:].strip()
     return [c for c in chunks if c]
+
+
+def _clean_mime(content_type: str | None, fallback: str) -> str:
+    if not content_type:
+        return fallback
+    return content_type.split(";")[0].strip().lower() or fallback
 
 
 async def send_whatsapp_text(
@@ -102,6 +110,80 @@ async def mark_whatsapp_read(
         )
     except Exception:
         pass
+    finally:
+        if owns_client:
+            await client.aclose()
+
+
+async def download_whatsapp_media(
+    *,
+    media_id: str,
+    access_token: str,
+    fallback_mime: str = "application/octet-stream",
+    max_bytes: int = DEFAULT_MAX_MEDIA_BYTES,
+    http_client: httpx.AsyncClient | None = None,
+) -> tuple[bytes, str]:
+    """Two-step Meta Media API download for WhatsApp images and voice notes."""
+    if not media_id or not access_token:
+        raise ValueError("WhatsApp Media ID or Access Token is missing.")
+
+    meta_url = f"https://graph.facebook.com/{META_GRAPH_VERSION}/{media_id}"
+    headers = {"Authorization": f"Bearer {access_token}"}
+    owns_client = http_client is None
+    client = http_client or httpx.AsyncClient(timeout=25.0, follow_redirects=True)
+
+    try:
+        meta_resp = await client.get(meta_url, headers=headers)
+        if meta_resp.status_code >= 400:
+            raise RuntimeError(f"WhatsApp Media lookup {meta_resp.status_code}: {meta_resp.text[:200]}")
+        meta_data = meta_resp.json()
+        download_url = (meta_data.get("url") or "").strip()
+        if not download_url.startswith("https://"):
+            raise RuntimeError("WhatsApp Media API returned an invalid download URL.")
+        declared_size = int(meta_data.get("file_size") or 0)
+        if declared_size and declared_size > max_bytes:
+            raise ValueError(f"Media file exceeds {max_bytes // (1024 * 1024)} MB limit.")
+
+        bin_resp = await client.get(download_url, headers=headers)
+        if bin_resp.status_code >= 400:
+            raise RuntimeError(f"WhatsApp Media download {bin_resp.status_code}")
+        data = bin_resp.content
+        if len(data) > max_bytes:
+            raise ValueError(f"Downloaded media exceeds {max_bytes // (1024 * 1024)} MB limit.")
+        mime_type = _clean_mime(
+            meta_data.get("mime_type") or bin_resp.headers.get("content-type"),
+            fallback_mime,
+        )
+        return data, mime_type
+    finally:
+        if owns_client:
+            await client.aclose()
+
+
+async def download_messenger_media(
+    *,
+    media_url: str,
+    fallback_mime: str = "application/octet-stream",
+    max_bytes: int = DEFAULT_MAX_MEDIA_BYTES,
+    http_client: httpx.AsyncClient | None = None,
+) -> tuple[bytes, str]:
+    """Download an image or voice-note attachment from a Facebook Messenger HTTPS CDN URL."""
+    cleaned_url = (media_url or "").strip()
+    if not cleaned_url.startswith("https://"):
+        raise ValueError("Messenger attachment URL must be HTTPS.")
+
+    owns_client = http_client is None
+    client = http_client or httpx.AsyncClient(timeout=25.0, follow_redirects=True)
+
+    try:
+        resp = await client.get(cleaned_url)
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Messenger Media download {resp.status_code}")
+        data = resp.content
+        if len(data) > max_bytes:
+            raise ValueError(f"Downloaded media exceeds {max_bytes // (1024 * 1024)} MB limit.")
+        mime_type = _clean_mime(resp.headers.get("content-type"), fallback_mime)
+        return data, mime_type
     finally:
         if owns_client:
             await client.aclose()

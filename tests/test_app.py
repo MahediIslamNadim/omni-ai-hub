@@ -1,8 +1,9 @@
-"""Automated end-to-end tests for OmniAI Hub (auth, encryption, webhooks, KB, handoff, debouncing, multi-LLM fallback)."""
+"""Automated end-to-end tests for OmniAI Hub (auth, encryption, webhooks, KB, handoff, debouncing, multi-LLM fallback, multimodal)."""
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import hmac
 import json
@@ -17,7 +18,8 @@ from app.database import Database
 from app.debouncer import MessageDebouncer
 from app.llm_client import LLMResult, generate_ai_reply, retrieve_relevant_kb
 from app.main import create_app
-from app.processor import InboundMessage, dispatch_ai_reply, enqueue_inbound_message
+from app.meta_client import download_messenger_media, download_whatsapp_media
+from app.processor import InboundMessage, MediaAttachment, dispatch_ai_reply, enqueue_inbound_message, extract_meta_messages
 from app.security import SECRET_MASK
 
 
@@ -236,7 +238,6 @@ def test_message_debouncing_merges_rapid_burst(tmp_path: Path) -> None:
                 InboundMessage("whatsapp", "8801711111111", "Rahim", "wamid.b1", "ভাই"),
                 InboundMessage("whatsapp", "8801711111111", "Rahim", "wamid.b2", "আছেন?"),
                 InboundMessage("whatsapp", "8801711111111", "Rahim", "wamid.b3", "ডিসপ্লে দাম কত?"),
-                # Duplicate retry of b2 must be ignored before buffering
                 InboundMessage("whatsapp", "8801711111111", "Rahim", "wamid.b2", "আছেন?"),
             ]
             for msg in burst:
@@ -256,7 +257,6 @@ def test_message_debouncing_merges_rapid_burst(tmp_path: Path) -> None:
         contacts = db.list_contacts()
         assert len(contacts) == 1
         msgs = db.get_contact_messages(contacts[0]["id"])
-        # 3 unique inbound messages + 1 merged outbound AI reply
         assert len(msgs) == 4
         logs = db.list_webhook_logs(limit=10)
         assert any(log["event_type"] == "debounced_merge" for log in logs)
@@ -293,7 +293,6 @@ def test_message_debouncing_isolates_contacts_and_respects_pause(tmp_path: Path)
             await enqueue_inbound_message(db, debouncer, InboundMessage("messenger", "PSID_888", "B", "m.1", "হাই"))
             await enqueue_inbound_message(db, debouncer, InboundMessage("messenger", "PSID_888", "B", "m.2", "দাম কত?"))
 
-            # Pause WhatsApp contact A before the debounce timer fires
             wa_contact = [c for c in db.list_contacts() if c["platform"] == "whatsapp"][0]
             db.set_contact_ai_paused(wa_contact["id"], True)
 
@@ -402,7 +401,6 @@ def test_multi_llm_auto_fallback_on_primary_failure_and_audit_log(tmp_path: Path
         assert any(u.startswith("https://primary.local") for u in called_urls)
         assert any(u.startswith("https://backup.local") for u in called_urls)
 
-        # Verify processor logs llm_fallback event when fallback is used
         db = Database(db_path=tmp_path / "fallback_proc.db")
         db.update_settings({"whatsapp_phone_number_id": "111", "whatsapp_access_token": "EAA"})
         contact = db.upsert_contact("whatsapp", "8801799999999", "Sajib")
@@ -453,13 +451,11 @@ def test_fallback_disabled_raises_and_key_is_encrypted_masked(tmp_path: Path) ->
     assert masked["llm_fallback_enabled"] == "true"
     assert masked["llm_timeout_seconds"] == "12"
 
-    # Re-submitting SECRET_MASK preserves the decrypted key
     client.put("/api/settings", json={"llm_fallback_api_key": SECRET_MASK, "llm_fallback_model": "groq-llama-70b"})
     raw = app.state.db.get_all_settings(masked=False)
     assert raw["llm_fallback_api_key"] == "gsk_super_secret_fallback_key"
     assert raw["llm_fallback_model"] == "groq-llama-70b"
 
-    # Test /api/test-llm exposes provider_used and fallback_reason
     fake_fb = LLMResult(
         reply_text="ব্যাকআপ থেকে টেস্ট সফল",
         tokens_used=30,
@@ -477,7 +473,6 @@ def test_fallback_disabled_raises_and_key_is_encrypted_masked(tmp_path: Path) ->
         assert body["model_used"] == "groq-llama-70b"
         assert body["fallback_reason"] == "Primary timeout"
 
-    # When fallback is disabled, primary failure raises without calling backup
     called_urls: list[str] = []
 
     def fail_handler(request: httpx.Request) -> httpx.Response:
@@ -503,3 +498,221 @@ def test_fallback_disabled_raises_and_key_is_encrypted_masked(tmp_path: Path) ->
         assert all(u.startswith("https://primary.local") for u in called_urls)
 
     asyncio.run(_run_disabled())
+
+
+def test_extract_multimodal_whatsapp_and_messenger_payloads() -> None:
+    """Webhook parser extracts WhatsApp and Messenger images and voice notes cleanly."""
+    wa_payload = {
+        "object": "whatsapp_business_account",
+        "entry": [
+            {
+                "changes": [
+                    {
+                        "value": {
+                            "contacts": [{"wa_id": "8801755555555", "profile": {"name": "Nayeem"}}],
+                            "messages": [
+                                {
+                                    "from": "8801755555555",
+                                    "id": "wamid.img.1",
+                                    "type": "image",
+                                    "image": {"id": "MEDIA_IMG_1", "mime_type": "image/jpeg", "caption": "এই ফোনের ডিসপ্লে হবে?"},
+                                },
+                                {
+                                    "from": "8801755555555",
+                                    "id": "wamid.aud.1",
+                                    "type": "audio",
+                                    "audio": {"id": "MEDIA_AUD_1", "mime_type": "audio/ogg; codecs=opus"},
+                                },
+                            ],
+                        }
+                    }
+                ]
+            }
+        ],
+    }
+    wa_msgs = extract_meta_messages(wa_payload)
+    assert len(wa_msgs) == 2
+    assert wa_msgs[0].text == "এই ফোনের ডিসপ্লে হবে?"
+    assert wa_msgs[0].attachments[0].kind == "image"
+    assert wa_msgs[0].attachments[0].media_id == "MEDIA_IMG_1"
+    assert wa_msgs[1].text == ""
+    assert wa_msgs[1].attachments[0].kind == "audio"
+    assert wa_msgs[1].attachments[0].media_id == "MEDIA_AUD_1"
+
+    fb_payload = {
+        "object": "page",
+        "entry": [
+            {
+                "id": "PAGE_100",
+                "messaging": [
+                    {
+                        "sender": {"id": "PSID_777"},
+                        "recipient": {"id": "PAGE_100"},
+                        "message": {
+                            "mid": "m_media_1",
+                            "attachments": [
+                                {"type": "image", "payload": {"url": "https://cdn.fbsbx.com/photo.jpg"}},
+                                {"type": "audio", "payload": {"url": "https://cdn.fbsbx.com/voice.mp4"}},
+                            ],
+                        },
+                    }
+                ],
+            }
+        ],
+    }
+    fb_msgs = extract_meta_messages(fb_payload)
+    assert len(fb_msgs) == 1
+    assert len(fb_msgs[0].attachments) == 2
+    assert fb_msgs[0].attachments[0].kind == "image"
+    assert fb_msgs[0].attachments[1].kind == "audio"
+
+
+def test_meta_media_download_whatsapp_and_messenger_with_size_guard() -> None:
+    """Two-step WhatsApp media download, Messenger download, and size-limit guard work properly."""
+    fake_jpeg = b"\xff\xd8\xff\xe0FAKE_JPEG_DATA"
+
+    def wa_handler(request: httpx.Request) -> httpx.Response:
+        if "graph.facebook.com" in str(request.url):
+            assert request.headers.get("authorization") == "Bearer WA_TOKEN"
+            return httpx.Response(
+                200,
+                json={"url": "https://lookaside.fbsbx.com/wa_media/123", "mime_type": "image/jpeg", "file_size": len(fake_jpeg)},
+            )
+        return httpx.Response(200, content=fake_jpeg, headers={"content-type": "image/jpeg"})
+
+    def fb_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"AUDIO_BYTES_1234567890", headers={"content-type": "audio/ogg; codecs=opus"})
+
+    async def _run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(wa_handler)) as wa_client:
+            data, mime = await download_whatsapp_media(media_id="123", access_token="WA_TOKEN", http_client=wa_client)
+            assert data == fake_jpeg
+            assert mime == "image/jpeg"
+
+            with pytest.raises(ValueError, match="exceeds"):
+                await download_whatsapp_media(media_id="123", access_token="WA_TOKEN", max_bytes=5, http_client=wa_client)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(fb_handler)) as fb_client:
+            data, mime = await download_messenger_media(media_url="https://cdn.fbsbx.com/v.ogg", http_client=fb_client)
+            assert data == b"AUDIO_BYTES_1234567890"
+            assert mime == "audio/ogg"
+
+            with pytest.raises(ValueError, match="HTTPS"):
+                await download_messenger_media(media_url="http://insecure.local/a.ogg", http_client=fb_client)
+
+    asyncio.run(_run())
+
+
+def test_multimodal_llm_payload_formats_image_and_voice_note() -> None:
+    """generate_ai_reply encodes image_url and input_audio blocks for multimodal models."""
+    captured_payloads: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured_payloads.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": "ছবি ও ভয়েস নোট দেখে বুঝলাম, এটা Samsung A52 ডিসপ্লে।"}}],
+                "usage": {"total_tokens": 210},
+            },
+        )
+
+    img_bytes = b"\x89PNG_TEST_IMAGE"
+    aud_bytes = b"OggS_TEST_VOICE"
+
+    async def _run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as hc:
+            res = await generate_ai_reply(
+                settings={
+                    "business_name": "Mobile Doctor",
+                    "system_prompt": "Reply in Bengali.",
+                    "llm_base_url": "https://primary.local/v1",
+                    "llm_model": "gemini-2.5-flash",
+                },
+                kb_entries=[],
+                history=[],
+                user_message="",
+                media_items=[
+                    {"kind": "image", "mime_type": "image/png", "data_bytes": img_bytes},
+                    {"kind": "audio", "mime_type": "audio/ogg; codecs=opus", "data_bytes": aud_bytes},
+                ],
+                http_client=hc,
+            )
+        assert "Samsung A52" in res.reply_text
+        user_msg = captured_payloads[0]["messages"][-1]
+        assert user_msg["role"] == "user"
+        assert isinstance(user_msg["content"], list)
+        types = [part["type"] for part in user_msg["content"]]
+        assert types == ["text", "image_url", "input_audio"]
+        assert user_msg["content"][1]["image_url"]["url"] == (
+            f"data:image/png;base64,{base64.b64encode(img_bytes).decode('ascii')}"
+        )
+        assert user_msg["content"][2]["input_audio"] == {
+            "data": base64.b64encode(aud_bytes).decode("ascii"),
+            "format": "ogg",
+        }
+
+    asyncio.run(_run())
+
+
+def test_debounced_image_plus_text_end_to_end_multimodal(tmp_path: Path) -> None:
+    """Customer sending a photo followed by a text question merges into 1 multimodal AI call."""
+    db = Database(db_path=tmp_path / "mm_e2e.db")
+    db.update_settings(
+        {
+            "whatsapp_phone_number_id": "123456",
+            "whatsapp_access_token": "EAA_WA",
+            "debounce_seconds": "0.10",
+            "multimodal_enabled": "true",
+        }
+    )
+
+    async def _run() -> None:
+        debouncer = MessageDebouncer(
+            on_flush=lambda cid, item, cnt: dispatch_ai_reply(db, cid, item, merged_count=cnt)
+        )
+        fake_llm = LLMResult(reply_text="জি ভাই, এই মডেলের অরিজিনাল ডিসপ্লে স্টকে আছে।", tokens_used=140, latency_ms=420, matched_kb_titles=[])
+
+        with (
+            patch("app.meta_client.download_whatsapp_media", new=AsyncMock(return_value=(b"JPG_DATA", "image/jpeg"))) as mock_dl,
+            patch("app.llm_client.generate_ai_reply", new=AsyncMock(return_value=fake_llm)) as mock_llm,
+            patch("app.meta_client.send_whatsapp_text", new=AsyncMock(return_value=["wamid.out.mm"])) as mock_wa,
+            patch("app.meta_client.mark_whatsapp_read", new=AsyncMock()),
+        ):
+            img_msg = InboundMessage(
+                platform="whatsapp",
+                sender_id="8801733333333",
+                sender_name="Hasan",
+                external_msg_id="wamid.mm.1",
+                text="",
+                attachments=[MediaAttachment(kind="image", media_id="WA_IMG_99", mime_type="image/jpeg")],
+            )
+            txt_msg = InboundMessage(
+                platform="whatsapp",
+                sender_id="8801733333333",
+                sender_name="Hasan",
+                external_msg_id="wamid.mm.2",
+                text="এটার ডিসপ্লে স্টকে আছে?",
+            )
+            await enqueue_inbound_message(db, debouncer, img_msg)
+            await asyncio.sleep(0.02)
+            await enqueue_inbound_message(db, debouncer, txt_msg)
+            await asyncio.sleep(0.18)
+
+            assert mock_dl.await_count == 1
+            assert mock_llm.await_count == 1
+            assert mock_wa.await_count == 1
+            kwargs = mock_llm.await_args.kwargs
+            assert kwargs["user_message"] == "এটার ডিসপ্লে স্টকে আছে?"
+            assert len(kwargs["media_items"]) == 1
+            assert kwargs["media_items"][0]["kind"] == "image"
+            assert kwargs["media_items"][0]["data_bytes"] == b"JPG_DATA"
+
+        contacts = db.list_contacts()
+        msgs = db.get_contact_messages(contacts[0]["id"])
+        assert msgs[0]["content"] == "[Image]"
+        assert msgs[1]["content"] == "এটার ডিসপ্লে স্টকে আছে?"
+        logs = db.list_webhook_logs(limit=10)
+        assert any(l["event_type"] == "media_downloaded" for l in logs)
+
+    asyncio.run(_run())

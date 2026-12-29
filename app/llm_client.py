@@ -1,8 +1,9 @@
-"""Async OpenAI-compatible LLM client with Knowledge Base retrieval and Multi-LLM auto-fallback."""
+"""Async OpenAI-compatible LLM client with KB retrieval, Multimodal support, and Multi-LLM auto-fallback."""
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 import re
 import time
@@ -27,6 +28,19 @@ class LLMResult:
 
 _TOKEN_SPLIT = re.compile(r"[^\w\u0980-\u09FF]+", re.UNICODE)
 _RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
+_AUDIO_MIME_TO_FORMAT = {
+    "audio/ogg": "ogg",
+    "audio/opus": "ogg",
+    "audio/mpeg": "mp3",
+    "audio/mp3": "mp3",
+    "audio/wav": "wav",
+    "audio/x-wav": "wav",
+    "audio/mp4": "mp4",
+    "audio/m4a": "m4a",
+    "audio/aac": "aac",
+    "audio/webm": "webm",
+    "audio/amr": "amr",
+}
 
 
 def _tokenize(text: str) -> set[str]:
@@ -58,7 +72,7 @@ def retrieve_relevant_kb(
     relevant = [entry for score, entry in scored if score > 0][:top_k]
     if relevant:
         return relevant
-    # If query is generic (e.g., greeting), still include up to 3 core KB entries as context
+    # If query is generic (e.g., greeting or media-only), include up to 3 core KB entries as context
     return [entry for _, entry in scored[: min(3, len(scored))]]
 
 
@@ -94,13 +108,71 @@ def _parse_timeout_seconds(raw_val: str | None) -> float:
     return max(3.0, min(60.0, val))
 
 
+def _audio_format_from_mime(mime_type: str) -> str:
+    cleaned = (mime_type or "").split(";")[0].strip().lower()
+    if cleaned in _AUDIO_MIME_TO_FORMAT:
+        return _AUDIO_MIME_TO_FORMAT[cleaned]
+    if "/" in cleaned:
+        sub = cleaned.split("/", 1)[1]
+        if sub:
+            return sub
+    return "ogg"
+
+
+def build_user_content(
+    user_message: str,
+    media_items: list[dict[str, Any]] | None = None,
+) -> str | list[dict[str, Any]]:
+    """Build plain text or OpenAI/Gemini-compatible multimodal content parts."""
+    text = (user_message or "").strip()
+    if not media_items:
+        return text
+
+    has_image = any(m.get("kind") == "image" for m in media_items)
+    has_audio = any(m.get("kind") == "audio" for m in media_items)
+    if not text:
+        if has_image and has_audio:
+            text = "The customer sent an image and a voice note. Understand both and reply helpfully in their language."
+        elif has_audio:
+            text = "The customer sent a voice note. Listen to it carefully and reply helpfully in the same language."
+        else:
+            text = "The customer sent an image. Examine it carefully and reply helpfully in their language."
+
+    parts: list[dict[str, Any]] = [{"type": "text", "text": text}]
+    for item in media_items:
+        raw_bytes: bytes = item.get("data_bytes") or b""
+        if not raw_bytes:
+            continue
+        b64 = base64.b64encode(raw_bytes).decode("ascii")
+        kind = item.get("kind")
+        mime_type = (item.get("mime_type") or "").split(";")[0].strip().lower()
+        if kind == "image":
+            img_mime = mime_type if mime_type.startswith("image/") else "image/jpeg"
+            parts.append(
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:{img_mime};base64,{b64}"},
+                }
+            )
+        elif kind == "audio":
+            audio_fmt = _audio_format_from_mime(mime_type or "audio/ogg")
+            parts.append(
+                {
+                    "type": "input_audio",
+                    "input_audio": {"data": b64, "format": audio_fmt},
+                }
+            )
+
+    return parts if len(parts) > 1 else text
+
+
 async def _call_openai_compatible(
     *,
     client: httpx.AsyncClient,
     base_url: str,
     model: str,
     api_key: str,
-    messages: list[dict[str, str]],
+    messages: list[dict[str, Any]],
     temperature: float,
     max_tokens: int,
     timeout_seconds: float,
@@ -166,9 +238,10 @@ async def generate_ai_reply(
     kb_entries: list[dict[str, Any]],
     history: list[dict[str, Any]],
     user_message: str,
+    media_items: list[dict[str, Any]] | None = None,
     http_client: httpx.AsyncClient | None = None,
 ) -> LLMResult:
-    """Call primary OpenAI-compatible LLM and automatically fail over to secondary endpoint if configured."""
+    """Call primary OpenAI-compatible LLM (text or multimodal) and auto-failover to secondary if configured."""
     base_url = (settings.get("llm_base_url") or "").strip().rstrip("/")
     if not base_url:
         raise ValueError("LLM Base URL is not configured.")
@@ -192,16 +265,18 @@ async def generate_ai_reply(
         relevant_kb,
     )
 
-    messages: list[dict[str, str]] = [{"role": "system", "content": system_text}]
+    messages: list[dict[str, Any]] = [{"role": "system", "content": system_text}]
     for msg in history:
         role = "user" if msg.get("direction") == "inbound" else "assistant"
         content = (msg.get("content") or "").strip()
         if content:
             messages.append({"role": role, "content": content})
 
-    # Avoid duplicating the latest message if already in history tail
-    if not messages or messages[-1].get("role") != "user" or messages[-1].get("content") != user_message.strip():
-        messages.append({"role": "user", "content": user_message.strip()})
+    user_content = build_user_content(user_message, media_items)
+    if media_items:
+        messages.append({"role": "user", "content": user_content})
+    elif not messages or messages[-1].get("role") != "user" or messages[-1].get("content") != user_message.strip():
+        messages.append({"role": "user", "content": user_content})
 
     owns_client = http_client is None
     client = http_client or httpx.AsyncClient(timeout=timeout_seconds)

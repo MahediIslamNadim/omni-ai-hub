@@ -75,7 +75,7 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
         yield
         await debouncer.flush_all()
 
-    app = FastAPI(title="OmniAI Hub", version="1.2.0", lifespan=lifespan)
+    app = FastAPI(title="OmniAI Hub", version="1.3.0", lifespan=lifespan)
     app.state.db = db
     app.state.debouncer = debouncer
 

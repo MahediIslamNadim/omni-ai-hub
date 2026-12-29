@@ -72,6 +72,7 @@ class MessageDebouncer:
             return
 
         merged_text = "\n".join(m.text.strip() for m in batch.messages if m.text.strip())
+        merged_attachments = [att for m in batch.messages for att in m.attachments]
         latest = batch.messages[-1]
         merged_item = InboundMessage(
             platform=latest.platform,
@@ -79,6 +80,7 @@ class MessageDebouncer:
             sender_name=latest.sender_name,
             external_msg_id=latest.external_msg_id,
             text=merged_text,
+            attachments=merged_attachments,
         )
         try:
             await self._on_flush(batch.contact_id, merged_item, len(batch.messages))
