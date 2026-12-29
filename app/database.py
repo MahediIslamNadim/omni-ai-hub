@@ -121,6 +121,7 @@ class Database:
         conn = sqlite3.connect(str(self.db_path), timeout=15.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
         conn.execute("PRAGMA foreign_keys=ON;")
         conn.execute("PRAGMA busy_timeout=5000;")
         try:
@@ -258,6 +259,23 @@ class Database:
                     rule_id INTEGER REFERENCES comment_rules(id) ON DELETE SET NULL,
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS canned_replies (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    shortcut TEXT NOT NULL UNIQUE,
+                    title TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT 'General',
+                    content TEXT NOT NULL,
+                    usage_count INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_contacts_last_msg
+                    ON contacts(last_message_at DESC);
+
+                CREATE INDEX IF NOT EXISTS idx_webhook_logs_event_id
+                    ON webhook_logs(event_type, id DESC);
                 """
             )
             # Backward-compatible migration for existing databases created before Step 9 RBAC
@@ -672,7 +690,13 @@ class Database:
             row = conn.execute("SELECT * FROM contacts WHERE id = ?", (contact_id,)).fetchone()
             return dict(row) if row else None
 
-    def list_contacts(self, platform: str | None = None, search: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+    def list_contacts(
+        self,
+        platform: str | None = None,
+        search: str | None = None,
+        tag: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
         sql = """
             SELECT c.*,
                    (SELECT content FROM messages m WHERE m.contact_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_message,
@@ -685,13 +709,125 @@ class Database:
             sql += " AND c.platform = ?"
             params.append(platform)
         if search:
-            sql += " AND (c.display_name LIKE ? OR c.external_id LIKE ?)"
+            sql += " AND (c.display_name LIKE ? OR c.external_id LIKE ? OR c.tags LIKE ?)"
             like = f"%{search.strip()}%"
-            params.extend([like, like])
+            params.extend([like, like, like])
+        if tag and tag.strip():
+            sql += " AND (',' || LOWER(c.tags) || ',') LIKE ?"
+            params.append(f"%,{tag.strip().lower()},%")
         sql += " ORDER BY c.last_message_at DESC LIMIT ?"
         params.append(limit)
         with self.connect() as conn:
             return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+    def update_contact_tags(self, contact_id: int, tags: str) -> dict[str, Any] | None:
+        raw_parts = [t.strip() for t in str(tags or "").split(",") if t.strip()]
+        seen: set[str] = set()
+        normalized: list[str] = []
+        for part in raw_parts:
+            clean = part[:32]
+            key = clean.lower()
+            if key not in seen:
+                seen.add(key)
+                normalized.append(clean)
+            if len(normalized) >= 10:
+                break
+        tags_str = ",".join(normalized)
+        with self.connect() as conn:
+            cur = conn.execute(
+                "UPDATE contacts SET tags = ? WHERE id = ?",
+                (tags_str, contact_id),
+            )
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute("SELECT * FROM contacts WHERE id = ?", (contact_id,)).fetchone()
+            return dict(row)
+
+    # --- Saved Quick Replies (Canned Responses) ---
+
+    @staticmethod
+    def _normalize_shortcut(shortcut: str) -> str:
+        clean = str(shortcut or "").strip().lstrip("/").lower()
+        clean = "".join(ch for ch in clean if ch.isalnum() or ch in ("_", "-"))
+        return clean[:40]
+
+    def list_canned_replies(self, search: str | None = None) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM canned_replies"
+        params: list[Any] = []
+        if search and search.strip():
+            q = search.strip().lstrip("/")
+            like = f"%{q}%"
+            sql += " WHERE shortcut LIKE ? OR title LIKE ? OR content LIKE ? OR category LIKE ?"
+            params.extend([like, like, like, like])
+        sql += " ORDER BY usage_count DESC, id DESC"
+        with self.connect() as conn:
+            return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+    def create_canned_reply(
+        self,
+        *,
+        shortcut: str,
+        title: str,
+        content: str,
+        category: str = "General",
+    ) -> dict[str, Any]:
+        norm = self._normalize_shortcut(shortcut)
+        if not norm:
+            raise ValueError("Shortcut must contain letters or numbers.")
+        now = utc_now()
+        with self.connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO canned_replies (shortcut, title, category, content, usage_count, created_at, updated_at)
+                VALUES (?, ?, ?, ?, 0, ?, ?)
+                """,
+                (norm, title.strip()[:120], (category.strip() or "General")[:60], content.strip()[:2000], now, now),
+            )
+            row = conn.execute("SELECT * FROM canned_replies WHERE id = ?", (cur.lastrowid,)).fetchone()
+            return dict(row)
+
+    def update_canned_reply(
+        self,
+        reply_id: int,
+        *,
+        shortcut: str,
+        title: str,
+        content: str,
+        category: str = "General",
+    ) -> dict[str, Any] | None:
+        norm = self._normalize_shortcut(shortcut)
+        if not norm:
+            raise ValueError("Shortcut must contain letters or numbers.")
+        now = utc_now()
+        with self.connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE canned_replies
+                SET shortcut = ?, title = ?, category = ?, content = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (norm, title.strip()[:120], (category.strip() or "General")[:60], content.strip()[:2000], now, reply_id),
+            )
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute("SELECT * FROM canned_replies WHERE id = ?", (reply_id,)).fetchone()
+            return dict(row)
+
+    def delete_canned_reply(self, reply_id: int) -> bool:
+        with self.connect() as conn:
+            cur = conn.execute("DELETE FROM canned_replies WHERE id = ?", (reply_id,))
+            return cur.rowcount > 0
+
+    def increment_canned_reply_usage(self, reply_id: int) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            cur = conn.execute(
+                "UPDATE canned_replies SET usage_count = usage_count + 1, updated_at = ? WHERE id = ?",
+                (utc_now(), reply_id),
+            )
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute("SELECT * FROM canned_replies WHERE id = ?", (reply_id,)).fetchone()
+            return dict(row)
 
     def set_contact_ai_paused(self, contact_id: int, paused: bool) -> dict[str, Any] | None:
         with self.connect() as conn:
