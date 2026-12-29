@@ -37,6 +37,7 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "llm_temperature": "0.3",
     "llm_max_tokens": "512",
     "history_window": "10",
+    "debounce_seconds": "4",
     "meta_verify_token": "",
     "meta_app_secret": "",
     "whatsapp_phone_number_id": "",

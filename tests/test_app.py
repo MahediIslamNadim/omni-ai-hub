@@ -1,7 +1,8 @@
-"""Automated end-to-end tests for OmniAI Hub (auth, encryption, webhooks, KB, handoff)."""
+"""Automated end-to-end tests for OmniAI Hub (auth, encryption, webhooks, KB, handoff, debouncing)."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -10,8 +11,11 @@ from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 
+from app.database import Database
+from app.debouncer import MessageDebouncer
 from app.llm_client import LLMResult, retrieve_relevant_kb
 from app.main import create_app
+from app.processor import InboundMessage, dispatch_ai_reply, enqueue_inbound_message
 from app.security import SECRET_MASK
 
 
@@ -49,6 +53,7 @@ def test_full_production_lifecycle(tmp_path: Path) -> None:
             "messenger_page_token": "EAA_FB_TOKEN",
             "llm_base_url": "http://127.0.0.1:8000/v1",
             "llm_model": "gemini-2.5-flash",
+            "debounce_seconds": "0",
         },
     )
     assert r.status_code == 200
@@ -56,6 +61,7 @@ def test_full_production_lifecycle(tmp_path: Path) -> None:
     assert masked["meta_app_secret"] == SECRET_MASK
     assert masked["whatsapp_access_token"] == SECRET_MASK
     assert masked["business_name"] == "Mobile Doctor"
+    assert masked["debounce_seconds"] == "0"
 
     client.put("/api/settings", json={"meta_app_secret": SECRET_MASK, "business_name": "Mobile Doctor BD"})
     raw_settings = app.state.db.get_all_settings(masked=False)
@@ -196,3 +202,101 @@ def test_full_production_lifecycle(tmp_path: Path) -> None:
     assert stats["wa_month_sent"] == 1
     assert stats["fb_month_sent"] == 1
     assert stats["paused_contacts"] == 1
+
+
+def test_message_debouncing_merges_rapid_burst(tmp_path: Path) -> None:
+    """Rapid back-to-back messages from one customer merge into a single AI reply."""
+    db = Database(db_path=tmp_path / "debounce.db")
+    db.update_settings(
+        {
+            "whatsapp_phone_number_id": "123456",
+            "whatsapp_access_token": "EAA_TEST",
+            "debounce_seconds": "0.12",
+        }
+    )
+
+    async def _run() -> None:
+        debouncer = MessageDebouncer(
+            on_flush=lambda cid, item, cnt: dispatch_ai_reply(db, cid, item, merged_count=cnt)
+        )
+        fake_llm = LLMResult(
+            reply_text="জি ভাই আছি! ডিসপ্লে পরিবর্তনের চার্জ ২,৫০০ টাকা।",
+            tokens_used=95,
+            latency_ms=210,
+            matched_kb_titles=[],
+        )
+        with (
+            patch("app.llm_client.generate_ai_reply", new=AsyncMock(return_value=fake_llm)) as mock_llm,
+            patch("app.meta_client.send_whatsapp_text", new=AsyncMock(return_value=["wamid.out.burst"])) as mock_wa,
+            patch("app.meta_client.mark_whatsapp_read", new=AsyncMock()),
+        ):
+            burst = [
+                InboundMessage("whatsapp", "8801711111111", "Rahim", "wamid.b1", "ভাই"),
+                InboundMessage("whatsapp", "8801711111111", "Rahim", "wamid.b2", "আছেন?"),
+                InboundMessage("whatsapp", "8801711111111", "Rahim", "wamid.b3", "ডিসপ্লে দাম কত?"),
+                InboundMessage("whatsapp", "8801711111111", "Rahim", "wamid.b2", "আছেন?"),
+            ]
+            for msg in burst:
+                await enqueue_inbound_message(db, debouncer, msg)
+                await asyncio.sleep(0.03)
+
+            assert debouncer.pending_count() == 1
+            await asyncio.sleep(0.22)
+            assert debouncer.pending_count() == 0
+
+            assert mock_llm.await_count == 1
+            assert mock_wa.await_count == 1
+            called_kwargs = mock_llm.await_args.kwargs
+            assert called_kwargs["user_message"] == "ভাই\nআছেন?\nডিসপ্লে দাম কত?"
+            assert called_kwargs["history"] == []
+
+        contacts = db.list_contacts()
+        assert len(contacts) == 1
+        msgs = db.get_contact_messages(contacts[0]["id"])
+        assert len(msgs) == 4
+        logs = db.list_webhook_logs(limit=10)
+        assert any(log["event_type"] == "debounced_merge" for log in logs)
+
+    asyncio.run(_run())
+
+
+def test_message_debouncing_isolates_contacts_and_respects_pause(tmp_path: Path) -> None:
+    """Two customers debounce independently; pausing AI mid-window skips reply on flush."""
+    db = Database(db_path=tmp_path / "debounce_iso.db")
+    db.update_settings(
+        {
+            "whatsapp_phone_number_id": "123456",
+            "whatsapp_access_token": "EAA_TEST",
+            "messenger_page_token": "EAA_FB",
+            "debounce_seconds": "0.15",
+        }
+    )
+
+    async def _run() -> None:
+        debouncer = MessageDebouncer(
+            on_flush=lambda cid, item, cnt: dispatch_ai_reply(db, cid, item, merged_count=cnt)
+        )
+        fake_llm = LLMResult(reply_text="ধন্যবাদ!", tokens_used=40, latency_ms=100, matched_kb_titles=[])
+
+        with (
+            patch("app.llm_client.generate_ai_reply", new=AsyncMock(return_value=fake_llm)) as mock_llm,
+            patch("app.meta_client.send_whatsapp_text", new=AsyncMock(return_value=["wamid.out.c1"])) as mock_wa,
+            patch("app.meta_client.send_messenger_text", new=AsyncMock(return_value=["m.out.c2"])) as mock_fb,
+            patch("app.meta_client.mark_whatsapp_read", new=AsyncMock()),
+            patch("app.meta_client.send_messenger_typing", new=AsyncMock()),
+        ):
+            await enqueue_inbound_message(db, debouncer, InboundMessage("whatsapp", "8801722222222", "A", "w.1", "হ্যালো"))
+            await enqueue_inbound_message(db, debouncer, InboundMessage("messenger", "PSID_888", "B", "m.1", "হাই"))
+            await enqueue_inbound_message(db, debouncer, InboundMessage("messenger", "PSID_888", "B", "m.2", "দাম কত?"))
+
+            wa_contact = [c for c in db.list_contacts() if c["platform"] == "whatsapp"][0]
+            db.set_contact_ai_paused(wa_contact["id"], True)
+
+            await debouncer.flush_all()
+
+            assert mock_llm.await_count == 1
+            assert mock_wa.await_count == 0
+            assert mock_fb.await_count == 1
+            assert mock_llm.await_args.kwargs["user_message"] == "হাই\nদাম কত?"
+
+    asyncio.run(_run())

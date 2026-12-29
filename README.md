@@ -4,6 +4,7 @@ Self-hosted, Docker-free (`venv` + `systemd` + `Nginx`) production web applicati
 
 ## Key Production Features
 - **Zero-SSH Configuration:** Manage System Prompt, Knowledge Base, LLM endpoint (`freellmapi`, Gemini OpenAI-compatible API, OpenAI, Groq), and Meta tokens directly in the Web UI.
+- **Message Debouncing (Burst Merger):** Configurable per-contact debounce buffer (default `4s`, adjustable `0–30s` in Web UI) merges rapid back-to-back customer messages into a single cohesive AI reply—saving both WhatsApp's 1,000 monthly free service replies and LLM tokens.
 - **Security Built In:** `scrypt` admin password hashing, HMAC-signed HTTP-only session cookies, Fernet encryption-at-rest for all API tokens in SQLite WAL, and strict Meta `X-Hub-Signature-256` webhook payload validation.
 - **Async Non-Blocking Webhooks:** Returns `200 OK` to Meta immediately (< 50ms) and processes AI replies in background tasks with automatic message deduplication.
 - **Unified Inbox & Human Takeover:** Monitor WhatsApp & Messenger chats in one screen, pause AI per customer, and send manual replies directly from the dashboard.
@@ -31,7 +32,7 @@ Self-hosted, Docker-free (`venv` + `systemd` + `Nginx`) production web applicati
 
 5. **Open `https://ai.yourdomain.com`** in your browser:
    - Create your admin username and password (First-Run Setup).
-   - Go to **AI & Prompt Studio** -> enter your `freellmapi` URL (e.g., `http://127.0.0.1:8000/v1`) or Gemini OpenAI-compatible URL (`https://generativelanguage.googleapis.com/v1beta/openai/`), model name, and system prompt -> click **Run Live Test**.
+   - Go to **AI & Prompt Studio** -> enter your `freellmapi` URL (e.g., `http://127.0.0.1:8000/v1`) or Gemini OpenAI-compatible URL (`https://generativelanguage.googleapis.com/v1beta/openai/`), model name, debounce window, and system prompt -> click **Run Live Test**.
    - Go to **Knowledge Base** -> add your business services, prices, and FAQs.
    - Go to **Meta Channels** -> copy the **Callback URL** and **Verify Token**, paste them into Meta Developer Portal (WhatsApp & Messenger Webhooks), and save your App Secret, Phone Number ID, Page ID, and Access Tokens.
 

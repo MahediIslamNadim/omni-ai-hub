@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import logging
 import secrets
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, AsyncIterator
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.responses import FileResponse, PlainTextResponse
@@ -15,7 +16,8 @@ from pydantic import BaseModel, Field
 from app import llm_client, meta_client
 from app.config import COOKIE_SECURE, SESSION_TTL_SECONDS
 from app.database import Database
-from app.processor import extract_meta_messages, process_inbound_message
+from app.debouncer import MessageDebouncer
+from app.processor import dispatch_ai_reply, enqueue_inbound_message, extract_meta_messages
 from app.security import (
     create_session_token,
     hash_password,
@@ -61,9 +63,21 @@ class ToggleAIPayload(BaseModel):
 
 
 def create_app(db_path: Path | str | None = None) -> FastAPI:
-    app = FastAPI(title="OmniAI Hub", version="1.0.0")
     db = Database(db_path=db_path)
+
+    async def _on_debounce_flush(contact_id: int, merged_item: Any, merged_count: int) -> None:
+        await dispatch_ai_reply(db, contact_id, merged_item, merged_count=merged_count)
+
+    debouncer = MessageDebouncer(on_flush=_on_debounce_flush)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        yield
+        await debouncer.flush_all()
+
+    app = FastAPI(title="OmniAI Hub", version="1.1.0", lifespan=lifespan)
     app.state.db = db
+    app.state.debouncer = debouncer
 
     def get_db() -> Database:
         return app.state.db
@@ -169,7 +183,7 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
 
         messages = extract_meta_messages(payload)
         for item in messages:
-            background_tasks.add_task(process_inbound_message, repo, item)
+            background_tasks.add_task(enqueue_inbound_message, repo, app.state.debouncer, item)
 
         if messages:
             repo.add_webhook_log(

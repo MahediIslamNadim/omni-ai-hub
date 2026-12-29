@@ -1,20 +1,23 @@
-"""Inbound Meta webhook parser and async AI auto-reply pipeline."""
+"""Inbound Meta webhook parser and async AI auto-reply pipeline with debouncing."""
 
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app import llm_client, meta_client
 from app.database import Database
+
+if TYPE_CHECKING:
+    from app.debouncer import MessageDebouncer
 
 logger = logging.getLogger("omni_ai_hub.processor")
 
 
 @dataclass
 class InboundMessage:
-    platform: str
+    platform: str  # "whatsapp" | "messenger"
     sender_id: str
     sender_name: str
     external_msg_id: str
@@ -88,11 +91,11 @@ def extract_meta_messages(payload: dict[str, Any]) -> list[InboundMessage]:
     return extracted
 
 
-async def process_inbound_message(db: Database, item: InboundMessage) -> None:
-    """Process one inbound customer message end-to-end with deduplication and handoff checks."""
+def ingest_inbound_message(db: Database, item: InboundMessage) -> dict[str, Any] | None:
+    """Deduplicate and persist an inbound customer message immediately. Returns contact or None if duplicate."""
     if item.external_msg_id and db.message_exists(item.external_msg_id):
         logger.info("Duplicate webhook message skipped: %s", item.external_msg_id)
-        return
+        return None
 
     contact = db.upsert_contact(item.platform, item.sender_id, item.sender_name)
     db.record_message(
@@ -104,6 +107,19 @@ async def process_inbound_message(db: Database, item: InboundMessage) -> None:
         content=item.text,
         status="received",
     )
+    return contact
+
+
+async def dispatch_ai_reply(
+    db: Database,
+    contact_id: int,
+    item: InboundMessage,
+    merged_count: int = 1,
+) -> None:
+    """Generate and deliver one AI reply for a single or debounced-merged customer turn."""
+    contact = db.get_contact(contact_id)
+    if not contact:
+        return
 
     settings = db.get_all_settings(masked=False)
 
@@ -132,6 +148,14 @@ async def process_inbound_message(db: Database, item: InboundMessage) -> None:
             )
             return
 
+    if merged_count > 1:
+        db.add_webhook_log(
+            item.platform,
+            "debounced_merge",
+            200,
+            f"Merged {merged_count} rapid messages from {contact['display_name']} into 1 AI turn",
+        )
+
     if item.platform == "whatsapp":
         await meta_client.mark_whatsapp_read(
             phone_number_id=settings.get("whatsapp_phone_number_id", ""),
@@ -145,7 +169,8 @@ async def process_inbound_message(db: Database, item: InboundMessage) -> None:
         )
 
     history_limit = max(2, min(30, int(settings.get("history_window") or "10")))
-    history = db.get_contact_messages(contact["id"], limit=history_limit)
+    full_history = db.get_contact_messages(contact["id"], limit=history_limit + merged_count)
+    prior_history = full_history[:-merged_count] if merged_count > 0 and len(full_history) >= merged_count else []
     kb_entries = db.list_kb(only_enabled=True)
 
     reply_text = ""
@@ -157,7 +182,7 @@ async def process_inbound_message(db: Database, item: InboundMessage) -> None:
         llm_res = await llm_client.generate_ai_reply(
             settings=settings,
             kb_entries=kb_entries,
-            history=history,
+            history=prior_history[-history_limit:],
             user_message=item.text,
         )
         reply_text = llm_res.reply_text
@@ -208,11 +233,12 @@ async def process_inbound_message(db: Database, item: InboundMessage) -> None:
             tokens_used=tokens_used,
             latency_ms=latency_ms,
         )
+        merge_tag = f", merged {merged_count} msgs" if merged_count > 1 else ""
         db.add_webhook_log(
             item.platform,
             "ai_reply_sent",
             200,
-            f"Replied to {contact['display_name']} ({latency_ms}ms, {tokens_used} tok)",
+            f"Replied to {contact['display_name']} ({latency_ms}ms, {tokens_used} tok{merge_tag})",
         )
     except Exception as exc:
         logger.exception("Meta delivery failure for contact %s: %s", contact["id"], exc)
@@ -228,3 +254,28 @@ async def process_inbound_message(db: Database, item: InboundMessage) -> None:
             latency_ms=latency_ms,
         )
         db.add_webhook_log(item.platform, "delivery_error", 502, str(exc))
+
+
+async def enqueue_inbound_message(
+    db: Database,
+    debouncer: MessageDebouncer,
+    item: InboundMessage,
+) -> None:
+    """Ingest inbound message immediately, then enqueue into the per-contact debouncer."""
+    contact = ingest_inbound_message(db, item)
+    if contact is None:
+        return
+    settings = db.get_all_settings(masked=False)
+    try:
+        delay = float(settings.get("debounce_seconds") or "0")
+    except ValueError:
+        delay = 0.0
+    await debouncer.enqueue(contact["id"], item, delay)
+
+
+async def process_inbound_message(db: Database, item: InboundMessage) -> None:
+    """Direct non-debounced processing helper."""
+    contact = ingest_inbound_message(db, item)
+    if contact is None:
+        return
+    await dispatch_ai_reply(db, contact["id"], item, merged_count=1)
