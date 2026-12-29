@@ -417,6 +417,7 @@ code {
   border-radius: var(--radius-lg);
   padding: 20px 22px;
   box-shadow: var(--shadow-sm);
+  min-width: 0;
   transition: box-shadow 0.18s ease, border-color 0.18s ease;
 }
 .narrow-card {
@@ -501,11 +502,26 @@ code {
 
 .two-col {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(400px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
   gap: 18px;
+  align-items: start;
 }
-.grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-.grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 14px; }
+.two-col > * { min-width: 0; }
+.grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 14px; }
+.grid-2 > *, .grid-3 > * { min-width: 0; }
+
+/* Give Model Config form more breathing room & keep Message Simulator sticky */
+#tab-ai-studio .two-col {
+  grid-template-columns: minmax(0, 1.5fr) minmax(300px, 0.9fr);
+}
+#tab-ai-studio .two-col > .card:last-child {
+  position: sticky;
+  top: 90px;
+}
+#tab-ai-studio .grid-3 {
+  grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+}
 
 /* --- Forms & Buttons --- */
 .field {
@@ -513,6 +529,7 @@ code {
   flex-direction: column;
   gap: 6px;
   margin-bottom: 14px;
+  min-width: 0;
 }
 .field span {
   font-size: 0.79rem;
@@ -527,7 +544,14 @@ input, textarea, select {
   border-radius: var(--radius-sm);
   font-size: 0.875rem;
   font-family: inherit;
+  min-width: 0;
+  max-width: 100%;
   transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+}
+.field > input:not([type="checkbox"]):not([type="radio"]),
+.field > textarea,
+.field > select {
+  width: 100%;
 }
 input:hover:not(:disabled):not(:focus),
 textarea:hover:not(:disabled):not(:focus),
@@ -1575,6 +1599,14 @@ input[readonly] {
 }
 
 /* --- Responsive --- */
+@media (max-width: 1180px) {
+  #tab-ai-studio .two-col {
+    grid-template-columns: 1fr;
+  }
+  #tab-ai-studio .two-col > .card:last-child {
+    position: static;
+  }
+}
 @media (max-width: 1024px) {
   .analytics-grid { grid-template-columns: 1fr; }
 }
