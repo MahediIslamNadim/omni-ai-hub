@@ -168,6 +168,10 @@ class ModelChatPayload(BaseModel):
     use_system_prompt: bool = True
 
 
+class LLMHealthCheckPayload(BaseModel):
+    targets: list[str] | None = Field(default=None, max_length=10)
+
+
 def _csv_safe(value: Any) -> str:
     """Prevent spreadsheet formula injection when exporting CSV cells."""
     text = str(value or "")
@@ -197,7 +201,7 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
     )
     webhook_limiter = SlidingWindowRateLimiter()
 
-    app = FastAPI(title="OmniAI Hub", version="1.14.0", lifespan=lifespan)
+    app = FastAPI(title="OmniAI Hub", version="1.16.0", lifespan=lifespan)
     app.state.db = db
     app.state.debouncer = debouncer
     app.state.realtime = realtime
@@ -720,30 +724,35 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
                 "label": "Auto (Primary + Fallback)",
                 "model": primary_model,
                 "configured": bool(primary_url),
+                "resolved_endpoint": llm_client._normalize_endpoint(primary_url),
             },
             {
                 "id": "primary",
                 "label": "Primary (Text Model)",
                 "model": primary_model,
                 "configured": bool(primary_url),
+                "resolved_endpoint": llm_client._normalize_endpoint(primary_url),
             },
             {
                 "id": "fallback",
                 "label": "Fallback Model" + ("" if fallback_enabled else " (Disabled)"),
                 "model": fallback_model,
                 "configured": bool(fallback_url),
+                "resolved_endpoint": llm_client._normalize_endpoint(fallback_url),
             },
             {
                 "id": "vision",
                 "label": "Vision / Image Model",
                 "model": vision_model,
                 "configured": bool(vision_url),
+                "resolved_endpoint": llm_client._normalize_endpoint(vision_url),
             },
             {
                 "id": "video",
                 "label": "Video Model",
                 "model": video_model,
                 "configured": bool(video_url),
+                "resolved_endpoint": llm_client._normalize_endpoint(video_url),
             },
         ]
         if audio_mode == "direct_audio":
@@ -753,9 +762,26 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
                     "label": "Audio Direct Model",
                     "model": audio_model,
                     "configured": bool(audio_url),
+                    "resolved_endpoint": llm_client._normalize_endpoint(audio_url),
                 }
             )
         return {"targets": targets}
+
+    @app.get("/api/llm/presets")
+    async def api_llm_presets(_: dict = Depends(require_admin)) -> dict[str, Any]:
+        """Return verified OpenAI-compatible provider presets for quick one-click setup."""
+        return {"presets": llm_client.LLM_PROVIDER_PRESETS}
+
+    @app.post("/api/llm/health-check")
+    async def api_llm_health_check(
+        body: LLMHealthCheckPayload | None = None,
+        _: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        """Run parallel connectivity diagnostics across all configured LLM slots."""
+        settings = repo.get_all_settings(masked=False)
+        wanted = body.targets if body else None
+        return await llm_client.check_all_llm_targets_health(settings, targets=wanted)
 
     @app.post("/api/model-chat")
     async def api_model_chat(
