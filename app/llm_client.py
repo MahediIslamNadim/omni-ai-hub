@@ -161,10 +161,10 @@ LLM_PROVIDER_PRESETS: list[dict[str, Any]] = [
         "name": "Custom / FreeLLMAPI",
         "base_url": "http://127.0.0.1:8000/v1",
         "models": {
-            "primary": "default",
-            "fallback": "default",
+            "primary": "auto",
+            "fallback": "auto",
         },
-        "note": "Self-hosted or third-party OpenAI-compatible proxy endpoint.",
+        "note": "Self-hosted or third-party OpenAI-compatible proxy endpoint (defaults to 'auto' routing).",
     },
 ]
 
@@ -253,6 +253,96 @@ def _normalize_transcription_endpoint(base_url: str) -> str:
     if cleaned.endswith("/chat/completions"):
         return cleaned[: -len("/chat/completions")] + "/audio/transcriptions"
     return f"{cleaned}/audio/transcriptions"
+
+
+def _normalize_models_endpoint(base_url: str) -> str:
+    """Resolve the OpenAI-compatible /models discovery URL for any provider base URL."""
+    chat_url = _normalize_endpoint(base_url)
+    if not chat_url:
+        return ""
+    if chat_url.endswith("/chat/completions"):
+        return chat_url[: -len("/chat/completions")] + "/models"
+    return chat_url.rstrip("/") + "/models"
+
+
+async def fetch_available_models(
+    base_url: str,
+    api_key: str = "",
+    timeout_seconds: float = 10.0,
+    http_client: httpx.AsyncClient | None = None,
+) -> dict[str, Any]:
+    """Fetch and sort available model IDs from an OpenAI-compatible GET /models endpoint."""
+    endpoint = _normalize_models_endpoint(base_url)
+    if not endpoint:
+        return {
+            "ok": False,
+            "endpoint": "",
+            "models": [],
+            "error": "Base URL is empty.",
+        }
+
+    headers: dict[str, str] = {"Accept": "application/json"}
+    clean_key = (api_key or "").strip()
+    if clean_key:
+        headers["Authorization"] = f"Bearer {clean_key}"
+
+    owns_client = http_client is None
+    client = http_client or httpx.AsyncClient(timeout=min(max(float(timeout_seconds), 2.0), 30.0))
+    try:
+        resp = await client.get(endpoint, headers=headers)
+    except httpx.HTTPError as exc:
+        return {
+            "ok": False,
+            "endpoint": endpoint,
+            "models": [],
+            "error": f"Connection failed: {exc}",
+        }
+    finally:
+        if owns_client:
+            await client.aclose()
+
+    if resp.status_code >= 400:
+        return {
+            "ok": False,
+            "endpoint": endpoint,
+            "models": [],
+            "error": _sanitize_http_error(resp.status_code, resp.text, endpoint),
+        }
+
+    try:
+        payload = resp.json()
+    except ValueError:
+        return {
+            "ok": False,
+            "endpoint": endpoint,
+            "models": [],
+            "error": _sanitize_http_error(resp.status_code, resp.text, endpoint),
+        }
+
+    raw_items: list[Any] = []
+    if isinstance(payload, dict) and isinstance(payload.get("data"), list):
+        raw_items = payload["data"]
+    elif isinstance(payload, list):
+        raw_items = payload
+
+    seen: set[str] = set()
+    models: list[str] = []
+    for item in raw_items:
+        model_id = ""
+        if isinstance(item, dict):
+            model_id = str(item.get("id") or item.get("name") or "").strip()
+        elif isinstance(item, str):
+            model_id = item.strip()
+        if model_id and model_id not in seen:
+            seen.add(model_id)
+            models.append(model_id)
+    models.sort()
+    return {
+        "ok": True,
+        "endpoint": endpoint,
+        "models": models,
+        "error": "",
+    }
 
 
 def _parse_timeout_seconds(raw_val: str | None) -> float:
