@@ -17,9 +17,18 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app import backup_manager, business_hours, kb_importer, llm_client, meta_client, telegram_client
-from app.config import COOKIE_SECURE, SESSION_TTL_SECONDS
+from app.config import (
+    COOKIE_SECURE,
+    LOGIN_LOCKOUT_SECONDS,
+    LOGIN_MAX_FAILURES,
+    LOGIN_WINDOW_SECONDS,
+    MAX_WEBHOOK_BODY_BYTES,
+    SESSION_TTL_SECONDS,
+    WEBHOOK_RATE_LIMIT_PER_MIN,
+)
 from app.database import Database
 from app.debouncer import MessageDebouncer
+from app.rate_limiter import LoginGuard, SlidingWindowRateLimiter, get_client_ip
 from app.realtime import RealtimeHub
 from app.comment_automation import extract_facebook_comments, process_facebook_comment
 from app.processor import dispatch_ai_reply, enqueue_inbound_message, extract_meta_messages
@@ -137,10 +146,38 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
         yield
         await debouncer.flush_all()
 
-    app = FastAPI(title="OmniAI Hub", version="1.10.0", lifespan=lifespan)
+    login_guard = LoginGuard(
+        max_failures=LOGIN_MAX_FAILURES,
+        window_seconds=LOGIN_WINDOW_SECONDS,
+        lockout_seconds=LOGIN_LOCKOUT_SECONDS,
+    )
+    webhook_limiter = SlidingWindowRateLimiter()
+
+    app = FastAPI(title="OmniAI Hub", version="1.11.0", lifespan=lifespan)
     app.state.db = db
     app.state.debouncer = debouncer
     app.state.realtime = realtime
+    app.state.login_guard = login_guard
+    app.state.webhook_limiter = webhook_limiter
+
+    @app.middleware("http")
+    async def security_headers_middleware(request: Request, call_next: Any) -> Response:
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data: blob:; connect-src 'self' ws: wss:; frame-ancestors 'none'; "
+            "base-uri 'self'; form-action 'self'",
+        )
+        if request.url.path.startswith("/api/"):
+            response.headers.setdefault("Cache-Control", "no-store")
+        if COOKIE_SECURE:
+            response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+        return response
 
     def get_db() -> Database:
         return app.state.db
@@ -149,14 +186,21 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
         payload = verify_session_token(token or "")
         if not payload:
             return None
+        jti = str(payload.get("jti", ""))
+        if jti and repo.is_token_revoked(jti):
+            return None
         user = repo.get_user_by_id(int(payload.get("uid", 0)))
         if not user or not user["is_active"]:
+            return None
+        if int(payload.get("ver", 1)) != int(user.get("session_version", 1)):
             return None
         return {
             "uid": user["id"],
             "usr": user["username"],
             "role": user["role"],
             "display_name": user["display_name"],
+            "jti": jti,
+            "exp": int(payload.get("exp", 0)),
         }
 
     def require_user(request: Request, repo: Database = Depends(get_db)) -> dict[str, Any]:
@@ -197,7 +241,12 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
         if repo.admin_count() > 0:
             raise HTTPException(status_code=403, detail="Admin account already configured.")
         user = repo.create_admin(body.username, hash_password(body.password))
-        token = create_session_token(user["id"], user["username"], role="admin")
+        token = create_session_token(
+            user["id"],
+            user["username"],
+            role="admin",
+            session_version=int(user.get("session_version", 1)),
+        )
         response.set_cookie(
             key=SESSION_COOKIE_NAME,
             value=token,
@@ -209,15 +258,62 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
         return {"authenticated": True, "username": user["username"], "role": "admin"}
 
     @app.post("/api/auth/login")
-    async def auth_login(body: AuthCredentials, response: Response, repo: Database = Depends(get_db)) -> dict[str, Any]:
+    async def auth_login(
+        body: AuthCredentials,
+        request: Request,
+        response: Response,
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        client_ip = get_client_ip(request)
+        locked, retry_after = app.state.login_guard.is_locked(client_ip, body.username)
+        if locked:
+            repo.add_webhook_log(
+                "system",
+                "auth_lockout",
+                429,
+                f"Blocked login attempt for '{body.username}' from {client_ip} (retry in {retry_after}s)",
+            )
+            raise HTTPException(
+                status_code=429,
+                detail=f"Too many failed login attempts. Try again in {retry_after} seconds.",
+                headers={"Retry-After": str(retry_after)},
+            )
+
         user = repo.get_admin_by_username(body.username)
         if not user or not verify_password(body.password, user["password_hash"]):
+            now_locked, lock_retry = app.state.login_guard.record_failure(client_ip, body.username)
+            if now_locked:
+                repo.add_webhook_log(
+                    "system",
+                    "auth_lockout",
+                    429,
+                    f"Locked out '{body.username}' from {client_ip} after repeated failures ({lock_retry}s)",
+                )
+                raise HTTPException(
+                    status_code=429,
+                    detail=f"Too many failed login attempts. Try again in {lock_retry} seconds.",
+                    headers={"Retry-After": str(lock_retry)},
+                )
+            repo.add_webhook_log(
+                "system",
+                "auth_failed",
+                401,
+                f"Failed login attempt for '{body.username}' from {client_ip}",
+            )
             raise HTTPException(status_code=401, detail="Invalid username or password.")
+
         if not user.get("is_active", 1):
             raise HTTPException(status_code=403, detail="Account is disabled. Contact an administrator.")
+
+        app.state.login_guard.record_success(client_ip, body.username)
         role = user.get("role", "admin")
         repo.touch_admin_login(user["id"])
-        token = create_session_token(user["id"], user["username"], role=role)
+        token = create_session_token(
+            user["id"],
+            user["username"],
+            role=role,
+            session_version=int(user.get("session_version", 1)),
+        )
         response.set_cookie(
             key=SESSION_COOKIE_NAME,
             value=token,
@@ -229,7 +325,21 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
         return {"authenticated": True, "username": user["username"], "role": role}
 
     @app.post("/api/auth/logout")
-    async def auth_logout(response: Response) -> dict[str, bool]:
+    async def auth_logout(
+        request: Request,
+        response: Response,
+        repo: Database = Depends(get_db),
+    ) -> dict[str, bool]:
+        token = request.cookies.get(SESSION_COOKIE_NAME)
+        payload = verify_session_token(token or "")
+        if payload and payload.get("jti"):
+            repo.revoke_token(str(payload["jti"]), int(payload.get("exp", 0)))
+            repo.add_webhook_log(
+                "system",
+                "auth_logout",
+                200,
+                f"User '{payload.get('usr', 'unknown')}' signed out (session revoked)",
+            )
         response.delete_cookie(SESSION_COOKIE_NAME)
         return {"ok": True}
 
@@ -254,7 +364,48 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
         background_tasks: BackgroundTasks,
         repo: Database = Depends(get_db),
     ) -> dict[str, Any]:
+        client_ip = get_client_ip(request)
+        allowed, retry_after = app.state.webhook_limiter.check_and_record(
+            f"webhook:{client_ip}",
+            max_requests=WEBHOOK_RATE_LIMIT_PER_MIN,
+            window_seconds=60,
+        )
+        if not allowed:
+            repo.add_webhook_log(
+                "meta",
+                "rate_limited",
+                429,
+                f"Webhook rate limit exceeded from {client_ip}",
+            )
+            raise HTTPException(
+                status_code=429,
+                detail="Webhook rate limit exceeded.",
+                headers={"Retry-After": str(retry_after)},
+            )
+
+        content_length = request.headers.get("Content-Length")
+        if content_length:
+            try:
+                if int(content_length) > MAX_WEBHOOK_BODY_BYTES:
+                    repo.add_webhook_log(
+                        "meta",
+                        "payload_too_large",
+                        413,
+                        f"Rejected oversized webhook ({content_length} bytes) from {client_ip}",
+                    )
+                    raise HTTPException(status_code=413, detail="Webhook payload too large.")
+            except ValueError:
+                pass
+
         raw_body = await request.body()
+        if len(raw_body) > MAX_WEBHOOK_BODY_BYTES:
+            repo.add_webhook_log(
+                "meta",
+                "payload_too_large",
+                413,
+                f"Rejected oversized webhook ({len(raw_body)} bytes) from {client_ip}",
+            )
+            raise HTTPException(status_code=413, detail="Webhook payload too large.")
         settings = repo.get_all_settings(masked=False)
         sig_header = request.headers.get("X-Hub-Signature-256")
         if not verify_meta_signature(raw_body, sig_header, settings.get("meta_app_secret", "")):
@@ -836,6 +987,42 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
             f"Admin {admin['usr']} deleted user '{target['username']}'",
         )
         return {"deleted": True}
+
+    @app.post("/api/users/{user_id}/revoke-sessions")
+    async def api_revoke_user_sessions(
+        user_id: int,
+        admin: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        target = repo.get_user_by_id(user_id)
+        if not target:
+            raise HTTPException(status_code=404, detail="User not found.")
+        new_version = repo.bump_user_session_version(user_id)
+        repo.add_webhook_log(
+            "system",
+            "sessions_revoked",
+            200,
+            f"Admin {admin['usr']} revoked all active sessions for '{target['username']}'",
+        )
+        return {"ok": True, "user_id": user_id, "session_version": new_version}
+
+    @app.get("/api/security/status")
+    async def api_security_status(
+        _: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        settings = repo.get_all_settings(masked=False)
+        return {
+            "cookie_secure": COOKIE_SECURE,
+            "meta_signature_enforced": bool(settings.get("meta_app_secret", "").strip()),
+            "login_max_failures": app.state.login_guard.max_failures,
+            "login_lockout_seconds": app.state.login_guard.lockout_seconds,
+            "active_lockouts": app.state.login_guard.active_lockout_count(),
+            "revoked_sessions_count": repo.revoked_token_count(),
+            "webhook_rate_limit_per_min": WEBHOOK_RATE_LIMIT_PER_MIN,
+            "webhook_max_body_bytes": MAX_WEBHOOK_BODY_BYTES,
+            "recent_security_events": repo.list_security_events(limit=20),
+        }
 
     # --- SQLite Database Backups API (Admin Only) ---
 
