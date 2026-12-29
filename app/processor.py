@@ -307,7 +307,7 @@ async def _maybe_capture_lead(
     settings: dict[str, str],
     realtime: RealtimeHub | None = None,
 ) -> None:
-    """Auto-extract and persist customer order/lead details, with optional Telegram alert on new orders."""
+    """Auto-extract and persist customer order/lead details, with optional Telegram alert on new orders/appointments."""
     if settings.get("lead_capture_enabled", "true") != "true":
         return
     if not item.text.strip():
@@ -331,7 +331,7 @@ async def _maybe_capture_lead(
         r for r in db.list_leads(status="new", limit=20)
         if r.get("contact_id") == contact["id"]
     ]
-    was_order_before = bool(existing_before and existing_before[0].get("lead_type") == "order")
+    was_notifiable_before = bool(existing_before and existing_before[0].get("lead_type") in ("order", "appointment"))
 
     saved, created = db.upsert_captured_lead(
         contact_id=contact["id"],
@@ -355,8 +355,8 @@ async def _maybe_capture_lead(
 
     should_notify_order = (
         settings.get("telegram_alert_on_order", "true") == "true"
-        and saved["lead_type"] == "order"
-        and (created or not was_order_before)
+        and saved["lead_type"] in ("order", "appointment")
+        and (created or not was_notifiable_before)
     )
     if should_notify_order:
         alert_text = telegram_client.format_order_alert(
@@ -369,7 +369,7 @@ async def _maybe_capture_lead(
             address=saved.get("address", ""),
             notes=saved.get("notes", ""),
         )
-        await _send_telegram_safely(db, item.platform, settings, alert_text, f"new order #{saved['id']}")
+        await _send_telegram_safely(db, item.platform, settings, alert_text, f"new {saved['lead_type']} #{saved['id']}")
 
 
 async def _maybe_trigger_auto_handoff(
@@ -379,7 +379,7 @@ async def _maybe_trigger_auto_handoff(
     settings: dict[str, str],
     realtime: RealtimeHub | None = None,
 ) -> bool:
-    """Detect angry/refund/human-request messages, pause AI, notify customer & Telegram."""
+    """Detect angry/refund/human-request/medical-urgent messages, pause AI, notify customer & Telegram."""
     if settings.get("auto_handoff_enabled", "true") != "true":
         return False
     trigger = handoff.detect_handoff_trigger(
@@ -457,6 +457,7 @@ async def _maybe_trigger_auto_handoff(
             external_id=item.sender_id,
             reason=trigger.reason,
             message_text=item.text,
+            category=trigger.category,
         )
         await _send_telegram_safely(db, item.platform, settings, alert_text, f"handoff:{trigger.category}")
 

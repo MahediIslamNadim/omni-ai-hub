@@ -134,6 +134,20 @@ _ADDRESS_HINTS = (
     "বাজার",
     "bazar",
     "bazaar",
+    "কাটখাল",
+    "katkhal",
+    "মিঠামইন",
+    "mithamain",
+    "কিশোরগঞ্জ",
+    "kishoreganj",
+    "ইটনা",
+    "অষ্টগ্রাম",
+    "নিকলী",
+    "করিমগঞ্জ",
+    "বাজিতপুর",
+    "ভৈরব",
+    "উপজেলা",
+    "গ্রাম",
 )
 
 
@@ -249,6 +263,11 @@ def extract_lead_from_chat(
     product = _extract_by_patterns(current_message, _PRODUCT_PATTERNS) or _extract_by_patterns(combined, _PRODUCT_PATTERNS)
     if not product and kb_entries:
         product = _match_kb_product(combined, kb_entries)
+
+    has_explicit_details = bool(phone or address or child_age or preferred_date or product)
+    if not phone and not ((has_order_intent or has_appointment_intent) and has_explicit_details):
+        return None
+
     if has_appointment_intent:
         parts = [product or "ডিভাইস কসমেটিক মুসলমানি"]
         if child_age:
@@ -257,8 +276,6 @@ def extract_lead_from_chat(
             parts.append(f"তারিখ: {preferred_date}")
         product = " | ".join(parts)
 
-    if not phone and not ((has_order_intent or has_appointment_intent) and (address or product or child_age or preferred_date)):
-        return None
     if not phone and not has_lead_intent and not has_order_intent and not has_appointment_intent:
         return None
 
