@@ -822,6 +822,32 @@
             </div>
           </div>
         </div>
+
+        <div class="card" style="margin-top: 18px;">
+          <div class="card-header">
+            <h3>Security &amp; Session Hardening</h3>
+            <button type="button" id="refresh-security-btn" class="btn btn-secondary btn-sm">Refresh Status</button>
+          </div>
+          <p class="muted small" style="margin-top: 0;">Live status of brute-force login protection, server-side session revocation, HTTP security headers, and webhook DoS/size guards.</p>
+          <div id="security-status-pills" style="display:flex;flex-wrap:wrap;gap:10px;margin:10px 0 14px 0;">
+            <span class="badge">Loading security status...</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Time (UTC)</th>
+                  <th>Event</th>
+                  <th>HTTP</th>
+                  <th>Detail</th>
+                </tr>
+              </thead>
+              <tbody id="security-events-tbody">
+                <tr><td colspan="4" class="empty-state">No security events recorded.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
       </section>
     </main>
   </div>
