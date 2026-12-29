@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from app.database import Database
 from app.debouncer import MessageDebouncer
@@ -1205,3 +1206,163 @@ def test_comment_rules_api_crud_and_meta_client_endpoints(tmp_path: Path) -> Non
     asyncio.run(_run_http())
     assert seen[0][1] == {"message": "Inbox checked!"}
     assert seen[1][1] == {"recipient": {"comment_id": "CMT_10"}, "message": {"text": "Hello via DM"}}
+
+
+def test_websocket_inbox_auth_guard_and_ping_pong(tmp_path: Path) -> None:
+    """Unauthenticated WebSocket clients are rejected (1008); authenticated admin gets connected ack + ping/pong."""
+    app = create_app(db_path=tmp_path / "ws_auth.db")
+    client = TestClient(app)
+
+    with pytest.raises(WebSocketDisconnect) as exc_info:
+        with client.websocket_connect("/ws/inbox"):
+            pass
+    assert exc_info.value.code == 1008
+
+    setup = client.post("/api/auth/setup", json={"username": "nadim", "password": "StrongPassword123!"})
+    assert setup.status_code == 200
+
+    with client.websocket_connect("/ws/inbox") as ws:
+        hello = ws.receive_json()
+        assert hello["type"] == "connected"
+        assert hello["data"]["username"] == "nadim"
+        assert hello["data"]["active_clients"] == 1
+
+        ws.send_text("ping")
+        pong = ws.receive_json()
+        assert pong["type"] == "pong"
+
+    assert app.state.realtime.active_count == 0
+
+
+def test_websocket_realtime_broadcast_on_webhook_and_manual_reply(tmp_path: Path) -> None:
+    """Signed WhatsApp webhook and manual dashboard reply stream live events over WebSocket."""
+    app = create_app(db_path=tmp_path / "ws_live.db")
+    client = TestClient(app)
+    client.post("/api/auth/setup", json={"username": "nadim", "password": "StrongPassword123!"})
+    client.put(
+        "/api/settings",
+        json={
+            "meta_app_secret": "ws_secret",
+            "whatsapp_phone_number_id": "111222",
+            "whatsapp_access_token": "EAA_WS",
+            "debounce_seconds": "0",
+        },
+    )
+
+    wa_payload = {
+        "object": "whatsapp_business_account",
+        "entry": [
+            {
+                "changes": [
+                    {
+                        "value": {
+                            "contacts": [{"wa_id": "8801712345678", "profile": {"name": "Rashed"}}],
+                            "messages": [
+                                {
+                                    "from": "8801712345678",
+                                    "id": "wamid.ws.1",
+                                    "type": "text",
+                                    "text": {"body": "ভাই দোকান কয়টা পর্যন্ত খোলা?"},
+                                }
+                            ],
+                        }
+                    }
+                ]
+            }
+        ],
+    }
+    raw_bytes = json.dumps(wa_payload).encode("utf-8")
+    sig = _sign(raw_bytes, "ws_secret")
+    fake_llm = LLMResult(reply_text="রাত ১০টা পর্যন্ত খোলা থাকে।", tokens_used=45, latency_ms=110, matched_kb_titles=[])
+
+    with client.websocket_connect("/ws/inbox") as ws:
+        assert ws.receive_json()["type"] == "connected"
+
+        with (
+            patch("app.llm_client.generate_ai_reply", new=AsyncMock(return_value=fake_llm)),
+            patch("app.meta_client.send_whatsapp_text", new=AsyncMock(return_value=["wamid.out.ws1"])),
+            patch("app.meta_client.mark_whatsapp_read", new=AsyncMock()),
+        ):
+            r = client.post("/webhook", content=raw_bytes, headers={"X-Hub-Signature-256": sig})
+            assert r.status_code == 200
+
+        evt1 = ws.receive_json()
+        evt2 = ws.receive_json()
+        assert evt1["type"] == "message_received"
+        assert evt1["data"]["contact"]["display_name"] == "Rashed"
+        assert evt1["data"]["message"]["content"] == "ভাই দোকান কয়টা পর্যন্ত খোলা?"
+        assert evt2["type"] == "message_sent"
+        assert evt2["data"]["message"]["sender_type"] == "ai"
+        assert evt2["data"]["message"]["content"] == "রাত ১০টা পর্যন্ত খোলা থাকে।"
+
+        contact_id = evt1["data"]["contact"]["id"]
+        with patch("app.meta_client.send_whatsapp_text", new=AsyncMock(return_value=["wamid.out.human1"])):
+            manual = client.post(f"/api/contacts/{contact_id}/send", json={"text": "আসুন ভাই, স্বাগতম!", "pause_ai": True})
+            assert manual.status_code == 200
+
+        evt3 = ws.receive_json()
+        evt4 = ws.receive_json()
+        assert evt3["type"] == "handoff_triggered"
+        assert evt3["data"]["ai_paused"] == 1
+        assert evt4["type"] == "message_sent"
+        assert evt4["data"]["message"]["sender_type"] == "human"
+
+
+def test_websocket_broadcasts_handoff_and_lead_capture_events(tmp_path: Path) -> None:
+    """Auto-handoff and captured orders broadcast real-time alerts to connected WebSocket clients."""
+    app = create_app(db_path=tmp_path / "ws_events.db")
+    client = TestClient(app)
+    client.post("/api/auth/setup", json={"username": "nadim", "password": "StrongPassword123!"})
+    client.put(
+        "/api/settings",
+        json={
+            "meta_app_secret": "ws_secret_2",
+            "whatsapp_phone_number_id": "111222",
+            "whatsapp_access_token": "EAA_WS",
+            "debounce_seconds": "0",
+            "auto_handoff_enabled": "true",
+            "lead_capture_enabled": "true",
+        },
+    )
+
+    wa_payload = {
+        "object": "whatsapp_business_account",
+        "entry": [
+            {
+                "changes": [
+                    {
+                        "value": {
+                            "contacts": [{"wa_id": "8801799887766", "profile": {"name": "Nabil"}}],
+                            "messages": [
+                                {
+                                    "from": "8801799887766",
+                                    "id": "wamid.ws.ho1",
+                                    "type": "text",
+                                    "text": {"body": "অর্ডার কনফার্ম করুন 01799887766 ঠিকানা: মিরপুর ঢাকা, তবে আমি একজন মানুষের সাথে কথা বলতে চাই"},
+                                }
+                            ],
+                        }
+                    }
+                ]
+            }
+        ],
+    }
+    raw_bytes = json.dumps(wa_payload).encode("utf-8")
+    sig = _sign(raw_bytes, "ws_secret_2")
+
+    with client.websocket_connect("/ws/inbox") as ws:
+        assert ws.receive_json()["type"] == "connected"
+
+        with (
+            patch("app.meta_client.send_whatsapp_text", new=AsyncMock(return_value=["wamid.out.ack1"])),
+            patch("app.meta_client.mark_whatsapp_read", new=AsyncMock()),
+        ):
+            r = client.post("/webhook", content=raw_bytes, headers={"X-Hub-Signature-256": sig})
+            assert r.status_code == 200
+
+        events = [ws.receive_json() for _ in range(4)]
+        types = [e["type"] for e in events]
+        assert "message_received" in types
+        assert "lead_captured" in types
+        assert "handoff_triggered" in types
+        assert "message_sent" in types

@@ -292,3 +292,25 @@ input:focus, textarea:focus, select:focus { outline: none; border-color: var(--p
   .nav-list { flex-direction: row; overflow-x: auto; }
   .inbox-layout, .grid-2, .grid-3, .two-col, .leads-toolbar { grid-template-columns: 1fr; }
 }
+
+/* Real-time WebSocket & Visual Notification Indicators */
+.ws-pill {
+  display: inline-flex; align-items: center; gap: 7px;
+  background: var(--surface); border: 1px solid var(--border);
+  padding: 6px 12px; border-radius: 999px; font-size: 0.82rem; color: var(--muted);
+}
+.dot-connecting { background: var(--amber); }
+.dot-offline { background: var(--danger); }
+.nav-item { display: flex; align-items: center; justify-content: space-between; }
+.nav-badge {
+  background: var(--danger); color: #fff; font-size: 0.72rem; font-weight: 700;
+  padding: 1px 7px; border-radius: 999px; min-width: 20px; text-align: center;
+}
+.contact-item.unread {
+  border-color: var(--amber);
+  background: rgba(245, 158, 11, 0.08);
+}
+.unread-dot {
+  display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--amber); margin-right: 4px; vertical-align: middle;
+}

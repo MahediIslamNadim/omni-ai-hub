@@ -11,6 +11,7 @@ from app.database import Database
 
 if TYPE_CHECKING:
     from app.debouncer import MessageDebouncer
+    from app.realtime import RealtimeHub
 
 logger = logging.getLogger("omni_ai_hub.processor")
 
@@ -158,14 +159,14 @@ def extract_meta_messages(payload: dict[str, Any]) -> list[InboundMessage]:
     return extracted
 
 
-def ingest_inbound_message(db: Database, item: InboundMessage) -> dict[str, Any] | None:
-    """Deduplicate and persist an inbound customer message immediately. Returns contact or None if duplicate."""
+def ingest_inbound_message_with_record(db: Database, item: InboundMessage) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """Deduplicate and persist an inbound customer message. Returns (contact, message) or None if duplicate."""
     if item.external_msg_id and db.message_exists(item.external_msg_id):
         logger.info("Duplicate webhook message skipped: %s", item.external_msg_id)
         return None
 
     contact = db.upsert_contact(item.platform, item.sender_id, item.sender_name)
-    db.record_message(
+    msg = db.record_message(
         contact_id=contact["id"],
         platform=item.platform,
         direction="inbound",
@@ -174,7 +175,13 @@ def ingest_inbound_message(db: Database, item: InboundMessage) -> dict[str, Any]
         content=_format_stored_content(item),
         status="received",
     )
-    return contact
+    return contact, msg
+
+
+def ingest_inbound_message(db: Database, item: InboundMessage) -> dict[str, Any] | None:
+    """Deduplicate and persist an inbound customer message immediately. Returns contact or None if duplicate."""
+    res = ingest_inbound_message_with_record(db, item)
+    return res[0] if res else None
 
 
 async def _download_inbound_media(
@@ -272,6 +279,7 @@ async def _maybe_capture_lead(
     prior_history: list[dict[str, Any]],
     kb_entries: list[dict[str, Any]],
     settings: dict[str, str],
+    realtime: RealtimeHub | None = None,
 ) -> None:
     """Auto-extract and persist customer order/lead details, with optional Telegram alert on new orders."""
     if settings.get("lead_capture_enabled", "true") != "true":
@@ -316,6 +324,8 @@ async def _maybe_capture_lead(
         p for p in [saved.get("customer_name"), saved.get("phone"), saved.get("product")] if p
     )
     db.add_webhook_log(item.platform, event_type, 200, f"{action} {saved['lead_type']}: {details or 'details saved'}")
+    if realtime is not None:
+        await realtime.broadcast("lead_captured", {"lead": saved, "created": created})
 
     should_notify_order = (
         settings.get("telegram_alert_on_order", "true") == "true"
@@ -341,6 +351,7 @@ async def _maybe_trigger_auto_handoff(
     contact: dict[str, Any],
     item: InboundMessage,
     settings: dict[str, str],
+    realtime: RealtimeHub | None = None,
 ) -> bool:
     """Detect angry/refund/human-request messages, pause AI, notify customer & Telegram."""
     if settings.get("auto_handoff_enabled", "true") != "true":
@@ -359,6 +370,17 @@ async def _maybe_trigger_auto_handoff(
         200,
         f"Auto-paused AI for {contact['display_name']}: {trigger.reason}",
     )
+    if realtime is not None:
+        await realtime.broadcast(
+            "handoff_triggered",
+            {
+                "contact_id": contact["id"],
+                "display_name": contact.get("display_name", ""),
+                "platform": item.platform,
+                "ai_paused": 1,
+                "reason": trigger.reason,
+            },
+        )
 
     ack_text = (settings.get("handoff_ack_message") or "").strip()
     if ack_text:
@@ -377,7 +399,7 @@ async def _maybe_trigger_auto_handoff(
                     recipient_psid=item.sender_id,
                     text=ack_text,
                 )
-            db.record_message(
+            ack_msg = db.record_message(
                 contact_id=contact["id"],
                 platform=item.platform,
                 direction="outbound",
@@ -386,6 +408,8 @@ async def _maybe_trigger_auto_handoff(
                 content=ack_text,
                 status="sent",
             )
+            if realtime is not None:
+                await realtime.broadcast("message_sent", {"contact_id": contact["id"], "message": ack_msg})
         except Exception as exc:
             logger.exception("Handoff ack delivery failure for contact %s: %s", contact["id"], exc)
             db.record_message(
@@ -418,6 +442,7 @@ async def dispatch_ai_reply(
     contact_id: int,
     item: InboundMessage,
     merged_count: int = 1,
+    realtime: RealtimeHub | None = None,
 ) -> None:
     """Generate and deliver one AI reply for a single or debounced-merged customer turn."""
     contact = db.get_contact(contact_id)
@@ -477,9 +502,9 @@ async def dispatch_ai_reply(
     prior_history = full_history[:-merged_count] if merged_count > 0 and len(full_history) >= merged_count else []
     kb_entries = db.list_kb(only_enabled=True)
 
-    await _maybe_capture_lead(db, contact, item, prior_history, kb_entries, settings)
+    await _maybe_capture_lead(db, contact, item, prior_history, kb_entries, settings, realtime=realtime)
 
-    if await _maybe_trigger_auto_handoff(db, contact, item, settings):
+    if await _maybe_trigger_auto_handoff(db, contact, item, settings, realtime=realtime):
         return
 
     media_items = await _download_inbound_media(db, item, settings)
@@ -547,7 +572,7 @@ async def dispatch_ai_reply(
                 text=reply_text,
             )
 
-        db.record_message(
+        sent_msg = db.record_message(
             contact_id=contact["id"],
             platform=item.platform,
             direction="outbound",
@@ -559,6 +584,8 @@ async def dispatch_ai_reply(
             tokens_used=tokens_used,
             latency_ms=latency_ms,
         )
+        if realtime is not None:
+            await realtime.broadcast("message_sent", {"contact_id": contact["id"], "message": sent_msg})
         merge_tag = f", merged {merged_count} msgs" if merged_count > 1 else ""
         media_tag = f", {len(media_items)} media" if media_items else ""
         fallback_tag = ", via fallback LLM" if provider_used == "fallback" else ""
@@ -570,7 +597,7 @@ async def dispatch_ai_reply(
         )
     except Exception as exc:
         logger.exception("Meta delivery failure for contact %s: %s", contact["id"], exc)
-        db.record_message(
+        failed_msg = db.record_message(
             contact_id=contact["id"],
             platform=item.platform,
             direction="outbound",
@@ -581,6 +608,8 @@ async def dispatch_ai_reply(
             tokens_used=tokens_used,
             latency_ms=latency_ms,
         )
+        if realtime is not None:
+            await realtime.broadcast("message_sent", {"contact_id": contact["id"], "message": failed_msg})
         db.add_webhook_log(item.platform, "delivery_error", 502, str(exc))
 
 
@@ -588,11 +617,15 @@ async def enqueue_inbound_message(
     db: Database,
     debouncer: MessageDebouncer,
     item: InboundMessage,
+    realtime: RealtimeHub | None = None,
 ) -> None:
-    """Ingest inbound message immediately, then enqueue into the per-contact debouncer."""
-    contact = ingest_inbound_message(db, item)
-    if contact is None:
+    """Ingest inbound message immediately, broadcast live update, then enqueue into the debouncer."""
+    ingested = ingest_inbound_message_with_record(db, item)
+    if ingested is None:
         return
+    contact, msg = ingested
+    if realtime is not None:
+        await realtime.broadcast("message_received", {"contact": contact, "message": msg})
     settings = db.get_all_settings(masked=False)
     try:
         delay = float(settings.get("debounce_seconds") or "0")
@@ -601,9 +634,16 @@ async def enqueue_inbound_message(
     await debouncer.enqueue(contact["id"], item, delay)
 
 
-async def process_inbound_message(db: Database, item: InboundMessage) -> None:
+async def process_inbound_message(
+    db: Database,
+    item: InboundMessage,
+    realtime: RealtimeHub | None = None,
+) -> None:
     """Direct non-debounced processing helper."""
-    contact = ingest_inbound_message(db, item)
-    if contact is None:
+    ingested = ingest_inbound_message_with_record(db, item)
+    if ingested is None:
         return
-    await dispatch_ai_reply(db, contact["id"], item, merged_count=1)
+    contact, msg = ingested
+    if realtime is not None:
+        await realtime.broadcast("message_received", {"contact": contact, "message": msg})
+    await dispatch_ai_reply(db, contact["id"], item, merged_count=1, realtime=realtime)

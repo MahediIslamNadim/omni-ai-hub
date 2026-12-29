@@ -1,4 +1,5 @@
 /* OmniAI Hub — Frontend Controller */
+const BASE_TITLE = document.title;
 const state = {
   needsSetup: false,
   settings: {},
@@ -7,7 +8,16 @@ const state = {
   kbItems: [],
   leads: [],
   commentRules: [],
-  pollTimer: null,
+  unreadContacts: new Set(),
+  unreadInboxCount: 0,
+  unreadLeadsCount: 0,
+  soundEnabled: localStorage.getItem("omni_sound_enabled") !== "false",
+  ws: null,
+  wsConnected: false,
+  wsReconnectDelay: 1000,
+  wsReconnectTimer: null,
+  wsPingTimer: null,
+  fallbackTimer: null,
 };
 
 const TAB_META = {
@@ -70,18 +80,20 @@ async function checkAuth() {
   shell.classList.remove("hidden");
   document.getElementById("logged-in-user").textContent = st.username || "admin";
   document.getElementById("webhook-url-display").textContent = `${window.location.origin}/webhook`;
+  const soundToggle = document.getElementById("sound-toggle");
+  if (soundToggle) soundToggle.checked = state.soundEnabled;
   await loadAllData();
-  if (!state.pollTimer) {
-    state.pollTimer = setInterval(() => {
-      loadStatsAndLogs().catch(() => {});
-      if (document.getElementById("tab-inbox").classList.contains("active")) {
-        loadContacts().catch(() => {});
-        if (state.selectedContactId) loadThread(state.selectedContactId).catch(() => {});
+  connectRealtime();
+  if (!state.fallbackTimer) {
+    state.fallbackTimer = setInterval(() => {
+      if (!state.wsConnected) {
+        loadStatsAndLogs().catch(() => {});
+        if (document.getElementById("tab-inbox").classList.contains("active")) {
+          loadContacts().catch(() => {});
+          if (state.selectedContactId) loadThread(state.selectedContactId).catch(() => {});
+        }
       }
-      if (document.getElementById("tab-leads").classList.contains("active")) {
-        loadLeads().catch(() => {});
-      }
-    }, 10000);
+    }, 60000);
   }
 }
 
@@ -105,9 +117,10 @@ document.getElementById("auth-form").addEventListener("submit", async (e) => {
 });
 
 document.getElementById("logout-btn").addEventListener("click", async () => {
+  disconnectRealtime();
+  clearInterval(state.fallbackTimer);
+  state.fallbackTimer = null;
   await api("/api/auth/logout", { method: "POST" });
-  clearInterval(state.pollTimer);
-  state.pollTimer = null;
   await checkAuth();
 });
 
@@ -119,8 +132,16 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
     document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tab}`));
     document.getElementById("page-title").textContent = TAB_META[tab][0];
     document.getElementById("page-desc").textContent = TAB_META[tab][1];
-    if (tab === "inbox") loadContacts().catch(() => {});
-    if (tab === "leads") loadLeads().catch(() => {});
+    if (tab === "inbox") {
+      state.unreadInboxCount = 0;
+      updateNotificationBadges();
+      loadContacts().catch(() => {});
+    }
+    if (tab === "leads") {
+      state.unreadLeadsCount = 0;
+      updateNotificationBadges();
+      loadLeads().catch(() => {});
+    }
     if (tab === "comments") loadCommentRules().catch(() => {});
     if (tab === "kb") loadKB().catch(() => {});
   });
@@ -440,9 +461,9 @@ async function loadContacts() {
   list.innerHTML = contacts
     .map(
       (c) => `
-      <div class="contact-item ${c.id === state.selectedContactId ? "active" : ""}" onclick="selectContact(${c.id})">
+      <div class="contact-item ${c.id === state.selectedContactId ? "active" : ""} ${state.unreadContacts.has(c.id) ? "unread" : ""}" onclick="selectContact(${c.id})">
         <div class="contact-top">
-          <strong>${esc(c.display_name || c.external_id)}</strong>
+          <strong>${state.unreadContacts.has(c.id) ? '<span class="unread-dot"></span>' : ""}${esc(c.display_name || c.external_id)}</strong>
           <span>
             <span class="badge ${c.platform === "whatsapp" ? "badge-wa" : "badge-fb"}">${c.platform === "whatsapp" ? "WA" : "FB"}</span>
             ${c.ai_paused ? `<span class="badge badge-paused">Human</span>` : ""}
@@ -459,6 +480,9 @@ document.getElementById("contact-platform-filter").addEventListener("change", ()
 
 window.selectContact = async (contactId) => {
   state.selectedContactId = contactId;
+  state.unreadContacts.delete(contactId);
+  if (state.unreadContacts.size === 0) state.unreadInboxCount = 0;
+  updateNotificationBadges();
   await loadContacts();
   await loadThread(contactId);
 };
@@ -482,7 +506,7 @@ async function loadThread(contactId) {
       const label = m.direction === "inbound" ? "Customer" : m.sender_type === "human" ? "Human Agent" : "AI";
       const err = m.status === "failed" ? ` • FAILED: ${esc(m.error_detail)}` : "";
       return `
-        <div class="msg-bubble ${cls}">
+        <div class="msg-bubble ${cls}" data-msg-id="${m.id}">
           <div>${esc(m.content)}</div>
           <div class="msg-meta">${label} &middot; ${esc(m.created_at)}${err}</div>
         </div>`;
@@ -608,5 +632,198 @@ document.getElementById("comment-rule-form").addEventListener("submit", async (e
     showToast(err.message);
   }
 });
+
+
+/* --- Real-Time WebSocket Inbox & Audio/Visual Notifications --- */
+function setWsStatus(mode, label) {
+  const dot = document.getElementById("ws-status-dot");
+  const text = document.getElementById("ws-status-label");
+  if (!dot || !text) return;
+  dot.className = `dot ${mode === "live" ? "dot-online" : mode === "connecting" ? "dot-connecting" : "dot-offline"}`;
+  text.textContent = label;
+}
+
+function updateNotificationBadges() {
+  const inboxBadge = document.getElementById("inbox-unread-badge");
+  const leadsBadge = document.getElementById("leads-unread-badge");
+  if (inboxBadge) {
+    inboxBadge.textContent = String(state.unreadInboxCount);
+    inboxBadge.classList.toggle("hidden", state.unreadInboxCount <= 0);
+  }
+  if (leadsBadge) {
+    leadsBadge.textContent = String(state.unreadLeadsCount);
+    leadsBadge.classList.toggle("hidden", state.unreadLeadsCount <= 0);
+  }
+  const totalUnread = state.unreadInboxCount + state.unreadLeadsCount;
+  document.title = totalUnread > 0 ? `(${totalUnread}) ${BASE_TITLE}` : BASE_TITLE;
+}
+
+function playNotificationSound(kind = "message") {
+  if (!state.soundEnabled) return;
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    if (!playNotificationSound._ctx) {
+      playNotificationSound._ctx = new AudioCtx();
+    }
+    const ctx = playNotificationSound._ctx;
+    if (ctx.state === "suspended") ctx.resume().catch(() => {});
+    const now = ctx.currentTime;
+    const tones = kind === "alert" ? [880, 660, 990] : [660, 880];
+    tones.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = kind === "alert" ? "triangle" : "sine";
+      osc.frequency.setValueAtTime(freq, now + idx * 0.11);
+      gain.gain.setValueAtTime(0.001, now + idx * 0.11);
+      gain.gain.exponentialRampToValueAtTime(0.08, now + idx * 0.11 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.11 + 0.1);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.11);
+      osc.stop(now + idx * 0.11 + 0.11);
+    });
+  } catch (_) {}
+}
+
+function appendMessageToOpenThread(msg) {
+  const msgBox = document.getElementById("thread-messages");
+  if (!msgBox || !msg || !msg.id) return;
+  if (msgBox.querySelector(`[data-msg-id="${msg.id}"]`)) return;
+  const cls = msg.direction === "inbound" ? "msg-in" : msg.sender_type === "human" ? "msg-human" : "msg-ai";
+  const label = msg.direction === "inbound" ? "Customer" : msg.sender_type === "human" ? "Human Agent" : "AI";
+  const err = msg.status === "failed" ? ` • FAILED: ${esc(msg.error_detail)}` : "";
+  const div = document.createElement("div");
+  div.className = `msg-bubble ${cls}`;
+  div.setAttribute("data-msg-id", String(msg.id));
+  div.innerHTML = `<div>${esc(msg.content)}</div><div class="msg-meta">${label} &middot; ${esc(msg.created_at)}${err}</div>`;
+  msgBox.appendChild(div);
+  msgBox.scrollTop = msgBox.scrollHeight;
+}
+
+function handleRealtimeEvent(evt) {
+  if (!evt || !evt.type || evt.type === "pong" || evt.type === "connected") return;
+  const data = evt.data || {};
+  const inboxActive = document.getElementById("tab-inbox").classList.contains("active");
+
+  if (evt.type === "message_received") {
+    const contact = data.contact || {};
+    const msg = data.message || {};
+    if (inboxActive && state.selectedContactId === contact.id) {
+      appendMessageToOpenThread(msg);
+    } else {
+      if (contact.id) state.unreadContacts.add(contact.id);
+      state.unreadInboxCount += 1;
+      updateNotificationBadges();
+    }
+    playNotificationSound("message");
+    showToast(`New ${(contact.platform || "").toUpperCase()} message from ${contact.display_name || contact.external_id || "Customer"}`);
+    loadContacts().catch(() => {});
+    loadStatsAndLogs().catch(() => {});
+  } else if (evt.type === "message_sent") {
+    const cid = data.contact_id;
+    const msg = data.message || {};
+    if (inboxActive && state.selectedContactId === cid) {
+      appendMessageToOpenThread(msg);
+    }
+    loadContacts().catch(() => {});
+    loadStatsAndLogs().catch(() => {});
+  } else if (evt.type === "handoff_triggered") {
+    playNotificationSound("alert");
+    showToast(`Human Handoff: ${data.display_name || "Customer"} (${data.reason || "AI paused"})`);
+    if (inboxActive && state.selectedContactId === data.contact_id) {
+      loadThread(data.contact_id).catch(() => {});
+    }
+    loadContacts().catch(() => {});
+    loadStatsAndLogs().catch(() => {});
+  } else if (evt.type === "lead_captured") {
+    const lead = data.lead || {};
+    const leadsActive = document.getElementById("tab-leads").classList.contains("active");
+    if (!leadsActive) {
+      state.unreadLeadsCount += 1;
+      updateNotificationBadges();
+    } else {
+      loadLeads().catch(() => {});
+    }
+    playNotificationSound("alert");
+    showToast(`New ${lead.lead_type || "lead"} captured: ${lead.customer_name || lead.phone || "Details saved"}`);
+    loadStatsAndLogs().catch(() => {});
+  } else if (evt.type === "comment_triggered") {
+    showToast(`Comment-to-DM triggered (${data.rule_name || "Rule"}) for ${data.sender_name || "commenter"}`);
+    if (document.getElementById("tab-comments").classList.contains("active")) {
+      loadCommentRules().catch(() => {});
+    }
+    loadStatsAndLogs().catch(() => {});
+  }
+}
+
+function connectRealtime() {
+  if (state.ws && (state.ws.readyState === WebSocket.OPEN || state.ws.readyState === WebSocket.CONNECTING)) {
+    return;
+  }
+  clearTimeout(state.wsReconnectTimer);
+  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  setWsStatus("connecting", "Connecting...");
+  const ws = new WebSocket(`${proto}//${window.location.host}/ws/inbox`);
+  state.ws = ws;
+
+  ws.onopen = () => {
+    state.wsConnected = true;
+    state.wsReconnectDelay = 1000;
+    setWsStatus("live", "Live");
+    clearInterval(state.wsPingTimer);
+    state.wsPingTimer = setInterval(() => {
+      if (ws.readyState === WebSocket.OPEN) ws.send("ping");
+    }, 25000);
+  };
+
+  ws.onmessage = (e) => {
+    try {
+      handleRealtimeEvent(JSON.parse(e.data));
+    } catch (_) {}
+  };
+
+  ws.onclose = (ev) => {
+    state.wsConnected = false;
+    clearInterval(state.wsPingTimer);
+    state.wsPingTimer = null;
+    if (ev.code === 1008) {
+      setWsStatus("offline", "Offline");
+      return;
+    }
+    setWsStatus("connecting", "Reconnecting...");
+    state.wsReconnectTimer = setTimeout(() => {
+      state.wsReconnectDelay = Math.min(10000, state.wsReconnectDelay * 2);
+      connectRealtime();
+    }, state.wsReconnectDelay);
+  };
+
+  ws.onerror = () => {
+    setWsStatus("offline", "Offline");
+  };
+}
+
+function disconnectRealtime() {
+  clearTimeout(state.wsReconnectTimer);
+  clearInterval(state.wsPingTimer);
+  state.wsReconnectTimer = null;
+  state.wsPingTimer = null;
+  state.wsConnected = false;
+  if (state.ws) {
+    try { state.ws.close(1000); } catch (_) {}
+    state.ws = null;
+  }
+  setWsStatus("offline", "Offline");
+}
+
+const soundToggleEl = document.getElementById("sound-toggle");
+if (soundToggleEl) {
+  soundToggleEl.addEventListener("change", (e) => {
+    state.soundEnabled = e.target.checked;
+    localStorage.setItem("omni_sound_enabled", state.soundEnabled ? "true" : "false");
+    if (state.soundEnabled) playNotificationSound("message");
+    showToast(`Sound notifications ${state.soundEnabled ? "enabled" : "muted"}`);
+  });
+}
 
 checkAuth();

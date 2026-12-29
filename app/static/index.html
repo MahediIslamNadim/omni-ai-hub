@@ -43,8 +43,8 @@
 
       <nav class="nav-list">
         <button class="nav-item active" data-tab="overview">Overview</button>
-        <button class="nav-item" data-tab="inbox">Unified Inbox</button>
-        <button class="nav-item" data-tab="leads">Orders &amp; Leads</button>
+        <button class="nav-item" data-tab="inbox">Unified Inbox <span id="inbox-unread-badge" class="nav-badge hidden">0</span></button>
+        <button class="nav-item" data-tab="leads">Orders &amp; Leads <span id="leads-unread-badge" class="nav-badge hidden">0</span></button>
         <button class="nav-item" data-tab="comments">Comment-to-DM</button>
         <button class="nav-item" data-tab="ai-studio">AI &amp; Prompt Studio</button>
         <button class="nav-item" data-tab="kb">Knowledge Base</button>
@@ -67,6 +67,14 @@
           <p class="muted" id="page-desc">Real-time control over WhatsApp Business &amp; Facebook Messenger AI</p>
         </div>
         <div class="topbar-actions">
+          <div id="ws-status-pill" class="ws-pill" title="Real-Time WebSocket Inbox Connection">
+            <span id="ws-status-dot" class="dot dot-connecting"></span>
+            <span id="ws-status-label">Connecting...</span>
+          </div>
+          <label class="switch-pill" title="Play sound alert on incoming messages, handoffs, and new orders">
+            <input type="checkbox" id="sound-toggle" checked />
+            <span>Sound</span>
+          </label>
           <label class="switch-pill" title="Master AI Auto-Reply Kill Switch">
             <input type="checkbox" id="master-ai-toggle" />
             <span>Master AI</span>

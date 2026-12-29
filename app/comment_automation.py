@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from app.realtime import RealtimeHub
 
 from app import meta_client
 from app.database import Database
@@ -100,7 +103,7 @@ def render_template(template: str, sender_name: str) -> str:
     return (template or "").replace("{name}", safe_name).strip()
 
 
-async def process_facebook_comment(db: Database, comment: InboundComment) -> bool:
+async def process_facebook_comment(db: Database, comment: InboundComment, realtime: RealtimeHub | None = None) -> bool:
     """Execute public comment reply and private Messenger DM for a matching Facebook post comment."""
     if db.comment_processed(comment.comment_id):
         logger.info("Duplicate Facebook comment skipped: %s", comment.comment_id)
@@ -164,6 +167,15 @@ async def process_facebook_comment(db: Database, comment: InboundComment) -> boo
             200,
             f"Rule '{matched['name']}' triggered for {comment.sender_name or comment.sender_id} ({' + '.join(actions_done)})",
         )
+        if realtime is not None:
+            await realtime.broadcast(
+                "comment_triggered",
+                {
+                    "rule_name": matched["name"],
+                    "sender_name": comment.sender_name or comment.sender_id,
+                    "actions": actions_done,
+                },
+            )
     if errors:
         db.add_webhook_log(
             "messenger",

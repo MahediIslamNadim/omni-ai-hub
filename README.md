@@ -12,7 +12,7 @@ Self-hosted, Docker-free (`venv` + `systemd` + `Nginx`) production web applicati
 - **Message Debouncing (Burst Merger):** Configurable per-contact debounce buffer (default `4s`, adjustable `0–30s` in Web UI) merges rapid back-to-back customer messages (including photo + follow-up text) into a single cohesive AI reply—saving both WhatsApp's 1,000 monthly free service replies and LLM tokens.
 - **Security Built In:** `scrypt` admin password hashing, HMAC-signed HTTP-only session cookies, Fernet encryption-at-rest for all API tokens in SQLite WAL, and strict Meta `X-Hub-Signature-256` webhook payload validation.
 - **Async Non-Blocking Webhooks:** Returns `200 OK` to Meta immediately (< 50ms) and processes AI replies in background tasks with automatic message deduplication.
-- **Unified Inbox & Human Takeover:** Monitor WhatsApp & Messenger chats in one screen, pause AI per customer, and send manual replies directly from the dashboard.
+- **Real-Time WebSocket Unified Inbox & Alerts:** Instant live message streaming over authenticated WebSockets (`/ws/inbox`, with Nginx WSS proxy support), live connection status indicator, unread badges, and toggleable Web Audio sound/visual notifications for new messages, human handoffs, and captured orders—replacing polling.
 - **WhatsApp Quota Guard:** Tracks monthly WhatsApp service replies against Meta's 1,000 free monthly service replies tier (with optional hard cap).
 
 ## Ubuntu VPS Deployment (No Docker)

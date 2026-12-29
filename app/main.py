@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator
 
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request, Response, status
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -19,6 +19,7 @@ from app import llm_client, meta_client, telegram_client
 from app.config import COOKIE_SECURE, SESSION_TTL_SECONDS
 from app.database import Database
 from app.debouncer import MessageDebouncer
+from app.realtime import RealtimeHub
 from app.comment_automation import extract_facebook_comments, process_facebook_comment
 from app.processor import dispatch_ai_reply, enqueue_inbound_message, extract_meta_messages
 from app.security import (
@@ -104,9 +105,10 @@ def _csv_safe(value: Any) -> str:
 
 def create_app(db_path: Path | str | None = None) -> FastAPI:
     db = Database(db_path=db_path)
+    realtime = RealtimeHub()
 
     async def _on_debounce_flush(contact_id: int, merged_item: Any, merged_count: int) -> None:
-        await dispatch_ai_reply(db, contact_id, merged_item, merged_count=merged_count)
+        await dispatch_ai_reply(db, contact_id, merged_item, merged_count=merged_count, realtime=realtime)
 
     debouncer = MessageDebouncer(on_flush=_on_debounce_flush)
 
@@ -115,9 +117,10 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
         yield
         await debouncer.flush_all()
 
-    app = FastAPI(title="OmniAI Hub", version="1.6.0", lifespan=lifespan)
+    app = FastAPI(title="OmniAI Hub", version="1.7.0", lifespan=lifespan)
     app.state.db = db
     app.state.debouncer = debouncer
+    app.state.realtime = realtime
 
     def get_db() -> Database:
         return app.state.db
@@ -223,11 +226,11 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
 
         messages = extract_meta_messages(payload)
         for item in messages:
-            background_tasks.add_task(enqueue_inbound_message, repo, app.state.debouncer, item)
+            background_tasks.add_task(enqueue_inbound_message, repo, app.state.debouncer, item, app.state.realtime)
 
         comments = extract_facebook_comments(payload)
         for comment in comments:
-            background_tasks.add_task(process_facebook_comment, repo, comment)
+            background_tasks.add_task(process_facebook_comment, repo, comment, app.state.realtime)
 
         if messages:
             repo.add_webhook_log(
@@ -385,6 +388,16 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
         updated = repo.set_contact_ai_paused(contact_id, body.paused)
         if not updated:
             raise HTTPException(status_code=404, detail="Contact not found.")
+        await app.state.realtime.broadcast(
+            "handoff_triggered",
+            {
+                "contact_id": contact_id,
+                "display_name": updated.get("display_name", ""),
+                "platform": updated.get("platform", ""),
+                "ai_paused": updated.get("ai_paused", 0),
+                "reason": "Manual dashboard toggle",
+            },
+        )
         return updated
 
     @app.post("/api/contacts/{contact_id}/send")
@@ -401,6 +414,16 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
 
         if body.pause_ai and not contact.get("ai_paused"):
             repo.set_contact_ai_paused(contact_id, True)
+            await app.state.realtime.broadcast(
+                "handoff_triggered",
+                {
+                    "contact_id": contact_id,
+                    "display_name": contact.get("display_name", ""),
+                    "platform": contact.get("platform", ""),
+                    "ai_paused": 1,
+                    "reason": "Manual human reply",
+                },
+            )
 
         try:
             if contact["platform"] == "whatsapp":
@@ -425,6 +448,7 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
                 content=body.text,
                 status="sent",
             )
+            await app.state.realtime.broadcast("message_sent", {"contact_id": contact_id, "message": msg})
             return msg
         except Exception as exc:
             repo.record_message(
@@ -599,6 +623,33 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
         repo: Database = Depends(get_db),
     ) -> list[dict[str, Any]]:
         return repo.list_webhook_logs(limit=limit)
+
+    @app.websocket("/ws/inbox")
+    async def ws_inbox(websocket: WebSocket) -> None:
+        token = websocket.cookies.get(SESSION_COOKIE_NAME)
+        session = verify_session_token(token or "")
+        if not session:
+            await websocket.close(code=1008)
+            return
+        await app.state.realtime.connect(websocket)
+        try:
+            await websocket.send_json(
+                {
+                    "type": "connected",
+                    "data": {
+                        "username": session["usr"],
+                        "active_clients": app.state.realtime.active_count,
+                    },
+                }
+            )
+            while True:
+                raw = await websocket.receive_text()
+                if raw.strip() == "ping":
+                    await websocket.send_json({"type": "pong", "data": {}})
+        except WebSocketDisconnect:
+            pass
+        finally:
+            app.state.realtime.disconnect(websocket)
 
     return app
 
