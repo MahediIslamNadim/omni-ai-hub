@@ -183,6 +183,7 @@ class Database:
                     display_name TEXT NOT NULL DEFAULT '',
                     ai_paused INTEGER NOT NULL DEFAULT 0,
                     tags TEXT NOT NULL DEFAULT '',
+                    notes TEXT NOT NULL DEFAULT '',
                     last_message_at TEXT NOT NULL,
                     created_at TEXT NOT NULL,
                     UNIQUE(platform, external_id)
@@ -318,6 +319,18 @@ class Database:
             if "session_version" not in existing_cols:
                 conn.execute(
                     "ALTER TABLE admin_users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 1"
+                )
+
+            contact_cols = {
+                row["name"] for row in conn.execute("PRAGMA table_info(contacts)").fetchall()
+            }
+            if "tags" not in contact_cols:
+                conn.execute(
+                    "ALTER TABLE contacts ADD COLUMN tags TEXT NOT NULL DEFAULT ''"
+                )
+            if "notes" not in contact_cols:
+                conn.execute(
+                    "ALTER TABLE contacts ADD COLUMN notes TEXT NOT NULL DEFAULT ''"
                 )
 
             now = utc_now()
@@ -1573,4 +1586,166 @@ class Database:
                 for r in model_rows
             ],
             "recent_llm_logs": [dict(r) for r in recent_llm_rows],
+        }
+
+    # --- Internal Contact Notes, Failed Message Retry & Storage Maintenance (v1.14.0) ---
+
+    def update_contact_notes(self, contact_id: int, notes: str) -> dict[str, Any] | None:
+        clean_notes = str(notes or "").strip()[:2000]
+        with self.connect() as conn:
+            cur = conn.execute(
+                "UPDATE contacts SET notes = ? WHERE id = ?",
+                (clean_notes, contact_id),
+            )
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute("SELECT * FROM contacts WHERE id = ?", (contact_id,)).fetchone()
+            return dict(row) if row else None
+
+    def get_message(self, message_id: int) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM messages WHERE id = ?", (message_id,)).fetchone()
+            return dict(row) if row else None
+
+    def list_failed_messages(self, limit: int = 50) -> list[dict[str, Any]]:
+        safe_limit = max(1, min(int(limit or 50), 200))
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT m.*, c.display_name, c.external_id, c.ai_paused
+                FROM messages m
+                JOIN contacts c ON c.id = m.contact_id
+                WHERE m.direction = 'outbound' AND m.status = 'failed'
+                ORDER BY m.id DESC
+                LIMIT ?
+                """,
+                (safe_limit,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def mark_message_retry_result(
+        self,
+        message_id: int,
+        *,
+        success: bool,
+        external_msg_id: str | None = None,
+        error_detail: str = "",
+    ) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            if success:
+                conn.execute(
+                    """
+                    UPDATE messages
+                    SET status = 'sent',
+                        error_detail = '',
+                        external_msg_id = COALESCE(?, external_msg_id)
+                    WHERE id = ?
+                    """,
+                    (external_msg_id, message_id),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE messages
+                    SET status = 'failed',
+                        error_detail = ?
+                    WHERE id = ?
+                    """,
+                    (str(error_detail or "")[:500], message_id),
+                )
+            row = conn.execute("SELECT * FROM messages WHERE id = ?", (message_id,)).fetchone()
+            return dict(row) if row else None
+
+    def get_storage_maintenance_status(self) -> dict[str, Any]:
+        db_file = Path(self.db_path)
+        wal_file = Path(f"{self.db_path}-wal")
+        shm_file = Path(f"{self.db_path}-shm")
+        db_size = db_file.stat().st_size if db_file.exists() else 0
+        wal_size = wal_file.stat().st_size if wal_file.exists() else 0
+        shm_size = shm_file.stat().st_size if shm_file.exists() else 0
+
+        with self.connect() as conn:
+            def _cnt(sql: str) -> int:
+                row = conn.execute(sql).fetchone()
+                return int(row[0]) if row else 0
+
+            table_counts = {
+                "contacts": _cnt("SELECT COUNT(*) FROM contacts"),
+                "messages": _cnt("SELECT COUNT(*) FROM messages"),
+                "failed_messages": _cnt(
+                    "SELECT COUNT(*) FROM messages WHERE direction = 'outbound' AND status = 'failed'"
+                ),
+                "leads": _cnt("SELECT COUNT(*) FROM leads"),
+                "kb_entries": _cnt("SELECT COUNT(*) FROM knowledge_base"),
+                "webhook_logs": _cnt("SELECT COUNT(*) FROM webhook_logs"),
+                "llm_usage_logs": _cnt("SELECT COUNT(*) FROM llm_usage_logs"),
+                "revoked_tokens": _cnt("SELECT COUNT(*) FROM revoked_tokens"),
+                "canned_replies": _cnt("SELECT COUNT(*) FROM canned_replies"),
+            }
+            oldest_wh = conn.execute("SELECT MIN(created_at) FROM webhook_logs").fetchone()[0]
+            oldest_llm = conn.execute("SELECT MIN(created_at) FROM llm_usage_logs").fetchone()[0]
+
+        return {
+            "db_size_bytes": db_size,
+            "wal_size_bytes": wal_size,
+            "shm_size_bytes": shm_size,
+            "total_size_bytes": db_size + wal_size + shm_size,
+            "table_counts": table_counts,
+            "oldest_webhook_log_at": oldest_wh,
+            "oldest_llm_log_at": oldest_llm,
+        }
+
+    def run_retention_cleanup(
+        self,
+        *,
+        webhook_logs_days: int = 30,
+        llm_logs_days: int = 90,
+        prune_revoked_tokens: bool = True,
+        wal_checkpoint: bool = True,
+    ) -> dict[str, Any]:
+        wh_days = max(1, min(int(webhook_logs_days), 3650))
+        llm_days = max(1, min(int(llm_logs_days), 3650))
+        now_dt = datetime.now(timezone.utc)
+        wh_cutoff = (now_dt - timedelta(days=wh_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        llm_cutoff = (now_dt - timedelta(days=llm_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        now_ts = int(time.time())
+
+        deleted_wh = 0
+        deleted_llm = 0
+        deleted_revoked = 0
+
+        with self.connect() as conn:
+            cur_wh = conn.execute(
+                "DELETE FROM webhook_logs WHERE created_at < ?",
+                (wh_cutoff,),
+            )
+            deleted_wh = int(cur_wh.rowcount or 0)
+
+            cur_llm = conn.execute(
+                "DELETE FROM llm_usage_logs WHERE created_at < ?",
+                (llm_cutoff,),
+            )
+            deleted_llm = int(cur_llm.rowcount or 0)
+
+            if prune_revoked_tokens:
+                cur_rev = conn.execute(
+                    "DELETE FROM revoked_tokens WHERE expires_at < ?",
+                    (now_ts,),
+                )
+                deleted_revoked = int(cur_rev.rowcount or 0)
+
+        checkpointed = False
+        if wal_checkpoint:
+            with self.connect() as conn:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+                checkpointed = True
+
+        return {
+            "deleted_webhook_logs": deleted_wh,
+            "deleted_llm_logs": deleted_llm,
+            "deleted_revoked_tokens": deleted_revoked,
+            "wal_checkpointed": checkpointed,
+            "webhook_logs_days": wh_days,
+            "llm_logs_days": llm_days,
+            "storage": self.get_storage_maintenance_status(),
         }

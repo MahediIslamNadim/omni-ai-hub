@@ -201,8 +201,8 @@ def test_storage_maintenance_status_and_retention_cleanup_rbac(tmp_path: Path) -
         now_dt = datetime.now(timezone.utc)
         old_ts = (now_dt - timedelta(days=120)).strftime("%Y-%m-%dT%H:%M:%SZ")
         recent_ts = (now_dt - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        expired_ts = (now_dt - timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        future_ts = (now_dt + timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        expired_ts = int((now_dt - timedelta(hours=5)).timestamp())
+        future_ts = int((now_dt + timedelta(hours=24)).timestamp())
 
         with db.connect() as conn:
             conn.execute(
