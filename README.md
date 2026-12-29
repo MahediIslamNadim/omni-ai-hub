@@ -71,5 +71,7 @@ venv/bin/pytest -v
 - **Contact CRM Tags**: Tag customers directly in the Unified Inbox (e.g., `vip, pending, repeat`) with case-insensitive deduplication, exact tag filtering (`GET /api/contacts?tag=...`), and tag search (`PATCH /api/contacts/{id}/tags`).
 - **SQLite WAL Performance Tuning**: Enabled `PRAGMA synchronous=NORMAL;` alongside WAL mode and added composite/ordering indexes (`idx_contacts_last_msg`, `idx_webhook_logs_event_id`) for faster inbox and audit log queries on low-cost VPS SSDs.
 
-## License
-MIT License — see [LICENSE](LICENSE).
+### LLM Telemetry, Multi-Day Analytics & Full-Pipeline AI Simulator (v1.13.0)
+- **LLM Usage & Failover Telemetry (`llm_usage_logs`)**: Automatically logs every live, fallback, error, and simulator LLM call in SQLite with route (`text`, `vision`, `audio_stt`, `audio_direct`, `video`), provider (`primary`/`fallback`/`error`), model name, token usage, latency (ms), and fallback/error reasons.
+- **Multi-Day Analytics Dashboard & CSV Export**: Overview tab now displays a 7/14/30-day **Analytics & LLM Telemetry** panel (`GET /api/analytics/summary?days=7`) with zero-filled daily Inbound vs. AI Replies bar charts, per-route & per-model breakdown tables, fallback rate, and Admin-only formula-safe CSV export (`GET /api/analytics/export.csv`).
+- **Full-Pipeline AI Simulator (`POST /api/ai/simulate`)**: Upgraded the AI & Prompt Studio tester to evaluate Business Hours, Auto-Handoff detection, Smart Lead/Order extraction, Knowledge Base matching, and optional live LLM generation (plus a zero-cost **Dry-Run Rules** mode) without calling Meta Graph API or writing contacts/messages/leads to SQLite.

@@ -158,6 +158,85 @@
             </div>
           </div>
         </div>
+
+        <div class="card analytics-card">
+          <div class="card-header">
+            <div>
+              <h3>Analytics &amp; LLM Telemetry</h3>
+              <div class="muted small">Multi-day message trends, token consumption, Smart Model Routing &amp; failover health</div>
+            </div>
+            <div class="analytics-controls">
+              <select id="analytics-days-select" class="input-sm" aria-label="Analytics range">
+                <option value="7" selected>Last 7 Days</option>
+                <option value="14">Last 14 Days</option>
+                <option value="30">Last 30 Days</option>
+              </select>
+              <a id="analytics-export-btn" href="/api/analytics/export.csv?days=7" class="btn btn-secondary btn-sm" data-admin-only="true">Export Telemetry CSV</a>
+            </div>
+          </div>
+
+          <div class="telemetry-kpi-row">
+            <div class="telemetry-pill">
+              <span class="muted small">LLM Calls</span>
+              <strong id="tel-llm-calls">0</strong>
+            </div>
+            <div class="telemetry-pill">
+              <span class="muted small">Total Tokens</span>
+              <strong id="tel-total-tokens">0</strong>
+            </div>
+            <div class="telemetry-pill">
+              <span class="muted small">Fallback Rate</span>
+              <strong id="tel-fallback-rate">0%</strong>
+            </div>
+            <div class="telemetry-pill">
+              <span class="muted small">LLM Errors</span>
+              <strong id="tel-error-calls">0</strong>
+            </div>
+            <div class="telemetry-pill">
+              <span class="muted small">Avg Latency</span>
+              <strong id="tel-avg-latency">0 ms</strong>
+            </div>
+            <div class="telemetry-pill">
+              <span class="muted small">Handoffs</span>
+              <strong id="tel-handoffs">0</strong>
+            </div>
+          </div>
+
+          <div class="analytics-grid">
+            <div>
+              <div class="analytics-subhead">
+                <strong>Daily Activity</strong>
+                <span class="muted small"><span class="legend-dot dot-in"></span> Inbound &nbsp; <span class="legend-dot dot-ai"></span> AI Replies</span>
+              </div>
+              <div id="analytics-daily-chart" class="daily-bar-chart">
+                <div class="empty-state">No activity data in selected window.</div>
+              </div>
+            </div>
+            <div>
+              <div class="analytics-subhead">
+                <strong>Model &amp; Route Breakdown</strong>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table compact-table">
+                  <thead>
+                    <tr>
+                      <th>Route</th>
+                      <th>Model</th>
+                      <th>Calls</th>
+                      <th>Fallback</th>
+                      <th>Err</th>
+                      <th>Avg ms</th>
+                      <th>Tokens</th>
+                    </tr>
+                  </thead>
+                  <tbody id="analytics-models-body">
+                    <tr><td colspan="7" class="empty-state">No LLM calls recorded yet.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
       </section>
 
       <section id="tab-inbox" class="tab-panel">
@@ -567,17 +646,21 @@
 
           <div class="card">
             <div class="card-header">
-              <h3>Live AI Sandbox Tester</h3>
+              <h3>Live AI Pipeline Simulator</h3>
             </div>
-            <p class="muted small">Test your current System Prompt, Primary/Fallback LLM failover, and active Knowledge Base without sending a live Meta message.</p>
+            <p class="muted small">Simulate the full production pipeline (Business Hours, Auto-Handoff, Lead Capture, KB Retrieval &amp; Primary/Fallback LLM) with zero Meta API calls or DB pollution.</p>
             <form id="test-llm-form">
               <label class="field">
                 <span>Simulated Customer Message</span>
-                <textarea id="test-llm-input" rows="4" placeholder="Example: আপনাদের সার্ভিস চার্জ কত এবং ডেলিভারি কয়দিন লাগে?" required></textarea>
+                <textarea id="test-llm-input" rows="4" placeholder="Example: আমি ১টা টি-শার্ট অর্ডার করতে চাই, ফোন 01712345678, ঠিকানা ধানমন্ডি ঢাকা" required></textarea>
               </label>
-              <button type="submit" class="btn btn-primary" id="test-llm-btn">Run Live Test</button>
+              <div class="sim-actions">
+                <button type="submit" class="btn btn-primary" id="test-llm-btn">Run Full Simulation</button>
+                <button type="button" class="btn btn-secondary" id="simulate-dry-btn">Dry-Run Rules (No LLM Cost)</button>
+              </div>
             </form>
             <div id="test-llm-result" class="sandbox-output hidden">
+              <div id="sim-diagnostics" class="sim-diagnostics"></div>
               <div class="sandbox-meta" id="test-llm-meta"></div>
               <pre id="test-llm-reply"></pre>
             </div>
