@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app import backup_manager, business_hours, kb_importer, llm_client, meta_client, telegram_client
+from app import backup_manager, business_hours, handoff, kb_importer, lead_extractor, llm_client, meta_client, telegram_client
 from app.config import (
     COOKIE_SECURE,
     LOGIN_LOCKOUT_SECONDS,
@@ -135,6 +135,13 @@ class ContactTagsPayload(BaseModel):
     tags: str = Field(default="", max_length=320)
 
 
+class SimulateAIPayload(BaseModel):
+    message: str = Field(..., min_length=1, max_length=2000)
+    platform: str = Field(default="whatsapp")
+    customer_name: str = Field(default="Test Customer", max_length=120)
+    run_llm: bool = True
+
+
 def _csv_safe(value: Any) -> str:
     """Prevent spreadsheet formula injection when exporting CSV cells."""
     text = str(value or "")
@@ -164,7 +171,7 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
     )
     webhook_limiter = SlidingWindowRateLimiter()
 
-    app = FastAPI(title="OmniAI Hub", version="1.12.0", lifespan=lifespan)
+    app = FastAPI(title="OmniAI Hub", version="1.13.0", lifespan=lifespan)
     app.state.db = db
     app.state.debouncer = debouncer
     app.state.realtime = realtime
@@ -498,6 +505,16 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
                 history=[],
                 user_message=body.message,
             )
+            repo.log_llm_usage(
+                platform="test_llm",
+                route_used=result.route_used or "text",
+                provider_used=result.provider_used or "primary",
+                model_used=result.model_used or "",
+                status="fallback" if result.provider_used == "fallback" else "ok",
+                tokens_used=result.tokens_used,
+                latency_ms=result.latency_ms,
+                fallback_reason=result.fallback_reason or "",
+            )
             return {
                 "ok": True,
                 "reply": result.reply_text,
@@ -510,7 +527,190 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
                 "fallback_reason": result.fallback_reason,
             }
         except Exception as exc:
+            repo.log_llm_usage(
+                platform="test_llm",
+                route_used="text",
+                provider_used="error",
+                model_used="",
+                status="error",
+                error_detail=str(exc),
+            )
             raise HTTPException(status_code=502, detail=str(exc))
+
+    @app.post("/api/ai/simulate")
+    async def api_ai_simulate(
+        body: SimulateAIPayload,
+        _: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        """Full-pipeline dry-run simulator (Business Hours, Handoff, Lead Capture, KB, optional LLM) with zero Meta/DB side effects."""
+        settings = repo.get_all_settings(masked=False)
+        kb_entries = repo.list_kb(only_enabled=True)
+        platform = body.platform if body.platform in ("whatsapp", "messenger") else "whatsapp"
+
+        schedule = business_hours.evaluate_business_hours(settings)
+        handoff_enabled = settings.get("auto_handoff_enabled", "true") == "true"
+        handoff_trigger = (
+            handoff.detect_handoff_trigger(body.message, settings.get("handoff_keywords", ""))
+            if handoff_enabled
+            else None
+        )
+        lead_enabled = settings.get("lead_capture_enabled", "true") == "true"
+        extracted = (
+            lead_extractor.extract_lead_from_chat(
+                current_message=body.message,
+                recent_customer_messages=[],
+                contact_display_name=body.customer_name,
+                kb_entries=kb_entries,
+            )
+            if lead_enabled
+            else None
+        )
+        matched_kb = llm_client.retrieve_relevant_kb(body.message, kb_entries, top_k=5)
+
+        llm_block: dict[str, Any] | None = None
+        if body.run_llm:
+            if handoff_trigger is not None:
+                llm_block = {
+                    "ok": False,
+                    "skipped": True,
+                    "skipped_reason": f"Auto-handoff would pause AI ({handoff_trigger.reason})",
+                    "reply": (settings.get("handoff_reply_message") or "").strip(),
+                }
+            elif schedule.action == "pause_silent":
+                llm_block = {
+                    "ok": False,
+                    "skipped": True,
+                    "skipped_reason": f"Outside business hours ({schedule.reason}) — AI silent pause",
+                    "reply": "",
+                }
+            elif schedule.action == "send_away_message":
+                llm_block = {
+                    "ok": False,
+                    "skipped": True,
+                    "skipped_reason": f"Outside business hours ({schedule.reason}) — away message would be sent",
+                    "reply": schedule.away_message,
+                }
+            else:
+                llm_settings = dict(settings)
+                if schedule.prompt_note:
+                    base_prompt = (llm_settings.get("system_prompt") or "").strip()
+                    llm_settings["system_prompt"] = f"{base_prompt}\n\n{schedule.prompt_note}".strip()
+                try:
+                    res = await llm_client.generate_ai_reply(
+                        settings=llm_settings,
+                        kb_entries=kb_entries,
+                        history=[],
+                        user_message=body.message,
+                    )
+                    repo.log_llm_usage(
+                        platform="simulator",
+                        route_used=res.route_used or "text",
+                        provider_used=res.provider_used or "primary",
+                        model_used=res.model_used or "",
+                        status="fallback" if res.provider_used == "fallback" else "ok",
+                        tokens_used=res.tokens_used,
+                        latency_ms=res.latency_ms,
+                        fallback_reason=res.fallback_reason or "",
+                    )
+                    llm_block = {
+                        "ok": True,
+                        "skipped": False,
+                        "reply": res.reply_text,
+                        "tokens_used": res.tokens_used,
+                        "latency_ms": res.latency_ms,
+                        "provider_used": res.provider_used,
+                        "model_used": res.model_used,
+                        "route_used": res.route_used,
+                        "fallback_reason": res.fallback_reason,
+                    }
+                except Exception as exc:
+                    repo.log_llm_usage(
+                        platform="simulator",
+                        route_used="text",
+                        provider_used="error",
+                        model_used="",
+                        status="error",
+                        error_detail=str(exc),
+                    )
+                    llm_block = {
+                        "ok": False,
+                        "skipped": False,
+                        "error": str(exc),
+                        "reply": (settings.get("fallback_message") or "").strip(),
+                    }
+
+        return {
+            "platform": platform,
+            "business_hours": schedule.to_dict(),
+            "handoff": {
+                "enabled": handoff_enabled,
+                "triggered": handoff_trigger is not None,
+                "category": handoff_trigger.category if handoff_trigger else "",
+                "matched_keyword": handoff_trigger.matched_keyword if handoff_trigger else "",
+                "reason": handoff_trigger.reason if handoff_trigger else "",
+            },
+            "lead_extracted": (
+                {
+                    "lead_type": extracted.lead_type,
+                    "customer_name": extracted.customer_name,
+                    "phone": extracted.phone,
+                    "address": extracted.address,
+                    "product": extracted.product,
+                    "notes": extracted.notes,
+                }
+                if extracted is not None
+                else None
+            ),
+            "matched_kb": [
+                {"id": item["id"], "title": item["title"], "category": item.get("category", "General")}
+                for item in matched_kb
+            ],
+            "llm": llm_block,
+        }
+
+    @app.get("/api/analytics/summary")
+    async def api_analytics_summary(
+        days: int = Query(default=7, ge=1, le=90),
+        _: dict = Depends(require_user),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        return repo.get_analytics_summary(days=days)
+
+    @app.get("/api/analytics/export.csv")
+    async def api_analytics_export_csv(
+        days: int = Query(default=30, ge=1, le=90),
+        _: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> Response:
+        rows = repo.list_llm_usage_logs(days=days)
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow([
+            "ID", "Timestamp (UTC)", "Platform", "Contact ID", "Route",
+            "Provider", "Model", "Status", "Tokens", "Latency (ms)",
+            "Fallback Reason", "Error Detail",
+        ])
+        for row in rows:
+            writer.writerow([
+                row["id"],
+                _csv_safe(row["created_at"]),
+                _csv_safe(row["platform"]),
+                row["contact_id"] if row["contact_id"] is not None else "",
+                _csv_safe(row["route_used"]),
+                _csv_safe(row["provider_used"]),
+                _csv_safe(row["model_used"]),
+                _csv_safe(row["status"]),
+                row["tokens_used"],
+                row["latency_ms"],
+                _csv_safe(row["fallback_reason"]),
+                _csv_safe(row["error_detail"]),
+            ])
+        return Response(
+            content=buf.getvalue().encode("utf-8-sig"),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="omni-ai-llm-telemetry-{days}d.csv"'},
+        )
 
     @app.post("/api/test-telegram")
     async def api_test_telegram(
