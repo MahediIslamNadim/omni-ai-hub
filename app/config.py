@@ -19,6 +19,13 @@ COOKIE_SECURE = os.getenv("OMNI_COOKIE_SECURE", "false").lower() in ("1", "true"
 SESSION_TTL_SECONDS = int(os.getenv("OMNI_SESSION_TTL", str(60 * 60 * 24 * 7)))  # 7 days
 META_GRAPH_VERSION = os.getenv("META_GRAPH_VERSION", "v22.0")
 
+# Production security hardening thresholds (overridable via environment variables)
+MAX_WEBHOOK_BODY_BYTES = int(os.getenv("OMNI_MAX_WEBHOOK_BODY_BYTES", str(2 * 1024 * 1024)))  # 2 MB
+LOGIN_MAX_FAILURES = int(os.getenv("OMNI_LOGIN_MAX_FAILURES", "5"))
+LOGIN_WINDOW_SECONDS = int(os.getenv("OMNI_LOGIN_WINDOW_SECONDS", "300"))
+LOGIN_LOCKOUT_SECONDS = int(os.getenv("OMNI_LOGIN_LOCKOUT_SECONDS", "300"))
+WEBHOOK_RATE_LIMIT_PER_MIN = int(os.getenv("OMNI_WEBHOOK_RATE_LIMIT", "180"))
+
 
 def get_app_secret() -> str:
     """Return APP_SECRET_KEY from env or a persisted 256-bit local key (0600)."""

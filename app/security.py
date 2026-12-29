@@ -74,14 +74,20 @@ def verify_password(password: str, stored_hash: str) -> bool:
         return False
 
 
-def create_session_token(user_id: int, username: str, role: str = "admin") -> str:
-    """Create an HMAC-SHA256 signed session token including the user's RBAC role."""
+def create_session_token(
+    user_id: int,
+    username: str,
+    role: str = "admin",
+    session_version: int = 1,
+) -> str:
+    """Create an HMAC-SHA256 signed session token including RBAC role and session version."""
     payload = {
         "uid": user_id,
         "usr": username,
         "role": role,
+        "ver": int(session_version),
         "exp": int(time.time()) + SESSION_TTL_SECONDS,
-        "jti": secrets.token_hex(8),
+        "jti": secrets.token_hex(12),
     }
     raw = base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode("utf-8")).decode()
     sig = hmac.new(get_app_secret().encode("utf-8"), raw.encode("utf-8"), hashlib.sha256).hexdigest()
