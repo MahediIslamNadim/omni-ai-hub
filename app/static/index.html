@@ -170,6 +170,7 @@
                 <option value="whatsapp">WhatsApp</option>
                 <option value="messenger">Messenger</option>
               </select>
+              <input type="text" id="contact-tag-filter" placeholder="Filter tag..." />
             </div>
             <div id="contacts-list" class="contacts-list">
               <div class="empty-state">No conversations yet.</div>
@@ -188,9 +189,31 @@
                 </div>
                 <button id="thread-handoff-btn" class="btn btn-secondary btn-sm">Pause AI (Take Over)</button>
               </div>
+              <div class="contact-tags-bar" style="display:flex;align-items:center;gap:8px;padding:8px 14px;border-bottom:1px solid rgba(148,163,184,.2);flex-wrap:wrap;">
+                <span class="muted small" style="font-weight:600;">CRM Tags:</span>
+                <input type="text" id="contact-tags-input" placeholder="vip, pending, repeat (comma-separated)" style="flex:1;min-width:160px;padding:5px 8px;font-size:12px;" />
+                <button type="button" id="save-contact-tags-btn" class="btn btn-secondary btn-sm">Save Tags</button>
+              </div>
               <div id="thread-messages" class="thread-messages"></div>
+              <div id="quick-replies-bar" style="padding:8px 14px;border-top:1px solid rgba(148,163,184,.2);background:rgba(15,23,42,.25);">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
+                  <span class="muted small">Quick Replies (type <code>/shortcut</code> or click):</span>
+                  <button type="button" id="toggle-canned-mgr-btn" data-admin-only="true" class="btn btn-secondary btn-sm">+ Manage</button>
+                </div>
+                <div id="quick-replies-chips" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
+                <form id="canned-reply-form" class="hidden" data-admin-only="true" style="margin-top:8px;padding-top:8px;border-top:1px dashed rgba(148,163,184,.25);display:grid;gap:6px;">
+                  <div class="grid-2" style="gap:6px;">
+                    <input type="text" id="canned-shortcut" placeholder="Shortcut (e.g. price)" required style="padding:6px 8px;font-size:12px;" />
+                    <input type="text" id="canned-title" placeholder="Title (e.g. Delivery Info)" required style="padding:6px 8px;font-size:12px;" />
+                  </div>
+                  <div style="display:flex;gap:6px;">
+                    <input type="text" id="canned-content" placeholder="Reply text (supports {name})" required style="flex:1;padding:6px 8px;font-size:12px;" />
+                    <button type="submit" class="btn btn-primary btn-sm">Add</button>
+                  </div>
+                </form>
+              </div>
               <form id="manual-reply-form" class="reply-bar">
-                <input type="text" id="manual-reply-input" placeholder="Write a manual human reply (automatically pauses AI for this customer)..." required />
+                <input type="text" id="manual-reply-input" placeholder="Write a manual human reply or type /shortcut..." required />
                 <button type="submit" class="btn btn-primary">Send</button>
               </form>
             </div>
