@@ -18,6 +18,7 @@ SECRET_SETTING_KEYS = {
     "messenger_page_token",
     "llm_api_key",
     "llm_fallback_api_key",
+    "telegram_bot_token",
 }
 
 DEFAULT_SETTINGS: dict[str, str] = {
@@ -47,6 +48,14 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "multimodal_enabled": "true",
     "multimodal_max_mb": "10",
     "lead_capture_enabled": "true",
+    "auto_handoff_enabled": "true",
+    "handoff_custom_keywords": "",
+    "handoff_ack_message": "আপনার অনুরোধটি আমাদের একজন প্রতিনিধির কাছে পাঠানো হয়েছে। খুব শীঘ্রই আমাদের টিম সরাসরি আপনার সাথে যোগাযোগ করবেন।",
+    "telegram_alerts_enabled": "false",
+    "telegram_bot_token": "",
+    "telegram_chat_id": "",
+    "telegram_alert_on_handoff": "true",
+    "telegram_alert_on_order": "true",
     "meta_verify_token": "",
     "meta_app_secret": "",
     "whatsapp_phone_number_id": "",

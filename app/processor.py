@@ -1,4 +1,4 @@
-"""Inbound Meta webhook parser and async AI auto-reply pipeline with debouncing, multimodal media, and lead capture."""
+"""Inbound Meta webhook parser and async AI auto-reply pipeline with debouncing, multimodal media, lead capture, and auto-handoff."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from app import lead_extractor, llm_client, meta_client
+from app import handoff, lead_extractor, llm_client, meta_client, telegram_client
 from app.database import Database
 
 if TYPE_CHECKING:
@@ -241,7 +241,31 @@ async def _download_inbound_media(
     return downloaded
 
 
-def _maybe_capture_lead(
+async def _send_telegram_safely(
+    db: Database,
+    platform: str,
+    settings: dict[str, str],
+    alert_text: str,
+    context_label: str,
+) -> bool:
+    """Send a Telegram alert if enabled and configured; never raise into the webhook pipeline."""
+    if settings.get("telegram_alerts_enabled") != "true":
+        return False
+    bot_token = (settings.get("telegram_bot_token") or "").strip()
+    chat_id = (settings.get("telegram_chat_id") or "").strip()
+    if not bot_token or not chat_id:
+        return False
+    try:
+        await telegram_client.send_telegram_alert(bot_token=bot_token, chat_id=chat_id, text=alert_text)
+        db.add_webhook_log(platform, "telegram_alert_sent", 200, f"Sent Telegram alert ({context_label})")
+        return True
+    except Exception as exc:
+        logger.warning("Telegram alert failed (%s): %s", context_label, exc)
+        db.add_webhook_log(platform, "telegram_alert_error", 502, f"Telegram alert failed ({context_label}): {str(exc)[:200]}")
+        return False
+
+
+async def _maybe_capture_lead(
     db: Database,
     contact: dict[str, Any],
     item: InboundMessage,
@@ -249,7 +273,7 @@ def _maybe_capture_lead(
     kb_entries: list[dict[str, Any]],
     settings: dict[str, str],
 ) -> None:
-    """Auto-extract and persist customer order/lead details when enabled."""
+    """Auto-extract and persist customer order/lead details, with optional Telegram alert on new orders."""
     if settings.get("lead_capture_enabled", "true") != "true":
         return
     if not item.text.strip():
@@ -269,6 +293,12 @@ def _maybe_capture_lead(
     if not extracted:
         return
 
+    existing_before = [
+        r for r in db.list_leads(status="new", limit=20)
+        if r.get("contact_id") == contact["id"]
+    ]
+    was_order_before = bool(existing_before and existing_before[0].get("lead_type") == "order")
+
     saved, created = db.upsert_captured_lead(
         contact_id=contact["id"],
         platform=item.platform,
@@ -286,6 +316,101 @@ def _maybe_capture_lead(
         p for p in [saved.get("customer_name"), saved.get("phone"), saved.get("product")] if p
     )
     db.add_webhook_log(item.platform, event_type, 200, f"{action} {saved['lead_type']}: {details or 'details saved'}")
+
+    should_notify_order = (
+        settings.get("telegram_alert_on_order", "true") == "true"
+        and saved["lead_type"] == "order"
+        and (created or not was_order_before)
+    )
+    if should_notify_order:
+        alert_text = telegram_client.format_order_alert(
+            business_name=settings.get("business_name", "OmniAI Hub"),
+            platform=item.platform,
+            lead_type=saved["lead_type"],
+            customer_name=saved.get("customer_name", ""),
+            phone=saved.get("phone", ""),
+            product=saved.get("product", ""),
+            address=saved.get("address", ""),
+            notes=saved.get("notes", ""),
+        )
+        await _send_telegram_safely(db, item.platform, settings, alert_text, f"new order #{saved['id']}")
+
+
+async def _maybe_trigger_auto_handoff(
+    db: Database,
+    contact: dict[str, Any],
+    item: InboundMessage,
+    settings: dict[str, str],
+) -> bool:
+    """Detect angry/refund/human-request messages, pause AI, notify customer & Telegram."""
+    if settings.get("auto_handoff_enabled", "true") != "true":
+        return False
+    trigger = handoff.detect_handoff_trigger(
+        item.text,
+        custom_keywords=settings.get("handoff_custom_keywords", ""),
+    )
+    if not trigger:
+        return False
+
+    db.set_contact_ai_paused(contact["id"], True)
+    db.add_webhook_log(
+        item.platform,
+        "auto_handoff",
+        200,
+        f"Auto-paused AI for {contact['display_name']}: {trigger.reason}",
+    )
+
+    ack_text = (settings.get("handoff_ack_message") or "").strip()
+    if ack_text:
+        try:
+            if item.platform == "whatsapp":
+                sent_ids = await meta_client.send_whatsapp_text(
+                    phone_number_id=settings.get("whatsapp_phone_number_id", ""),
+                    access_token=settings.get("whatsapp_access_token", ""),
+                    recipient_phone=item.sender_id,
+                    text=ack_text,
+                    reply_to_msg_id=item.external_msg_id or None,
+                )
+            else:
+                sent_ids = await meta_client.send_messenger_text(
+                    page_access_token=settings.get("messenger_page_token", ""),
+                    recipient_psid=item.sender_id,
+                    text=ack_text,
+                )
+            db.record_message(
+                contact_id=contact["id"],
+                platform=item.platform,
+                direction="outbound",
+                sender_type="ai",
+                external_msg_id=sent_ids[0] if sent_ids else None,
+                content=ack_text,
+                status="sent",
+            )
+        except Exception as exc:
+            logger.exception("Handoff ack delivery failure for contact %s: %s", contact["id"], exc)
+            db.record_message(
+                contact_id=contact["id"],
+                platform=item.platform,
+                direction="outbound",
+                sender_type="ai",
+                content=ack_text,
+                status="failed",
+                error_detail=str(exc),
+            )
+            db.add_webhook_log(item.platform, "delivery_error", 502, str(exc))
+
+    if settings.get("telegram_alert_on_handoff", "true") == "true":
+        alert_text = telegram_client.format_handoff_alert(
+            business_name=settings.get("business_name", "OmniAI Hub"),
+            platform=item.platform,
+            customer_name=contact.get("display_name", ""),
+            external_id=item.sender_id,
+            reason=trigger.reason,
+            message_text=item.text,
+        )
+        await _send_telegram_safely(db, item.platform, settings, alert_text, f"handoff:{trigger.category}")
+
+    return True
 
 
 async def dispatch_ai_reply(
@@ -352,7 +477,10 @@ async def dispatch_ai_reply(
     prior_history = full_history[:-merged_count] if merged_count > 0 and len(full_history) >= merged_count else []
     kb_entries = db.list_kb(only_enabled=True)
 
-    _maybe_capture_lead(db, contact, item, prior_history, kb_entries, settings)
+    await _maybe_capture_lead(db, contact, item, prior_history, kb_entries, settings)
+
+    if await _maybe_trigger_auto_handoff(db, contact, item, settings):
+        return
 
     media_items = await _download_inbound_media(db, item, settings)
     if not item.text.strip() and not media_items:

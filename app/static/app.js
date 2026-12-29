@@ -233,6 +233,21 @@ document.getElementById("rotate-verify-btn").addEventListener("click", async () 
   showToast("Verify Token rotated. Update it in Meta Developer Portal.");
 });
 
+document.getElementById("test-telegram-btn").addEventListener("click", async () => {
+  const btn = document.getElementById("test-telegram-btn");
+  btn.disabled = true;
+  btn.textContent = "Sending...";
+  try {
+    const res = await api("/api/test-telegram", { method: "POST" });
+    showToast(res.detail || "Test alert sent to Telegram!");
+  } catch (err) {
+    showToast(err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Send Test Telegram Alert";
+  }
+});
+
 /* --- Live AI Sandbox Tester --- */
 document.getElementById("test-llm-form").addEventListener("submit", async (e) => {
   e.preventDefault();

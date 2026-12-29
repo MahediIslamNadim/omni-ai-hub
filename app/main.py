@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app import llm_client, meta_client
+from app import llm_client, meta_client, telegram_client
 from app.config import COOKIE_SECURE, SESSION_TTL_SECONDS
 from app.database import Database
 from app.debouncer import MessageDebouncer
@@ -105,7 +105,7 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
         yield
         await debouncer.flush_all()
 
-    app = FastAPI(title="OmniAI Hub", version="1.4.0", lifespan=lifespan)
+    app = FastAPI(title="OmniAI Hub", version="1.5.0", lifespan=lifespan)
     app.state.db = db
     app.state.debouncer = debouncer
 
@@ -275,6 +275,26 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
                 "fallback_reason": result.fallback_reason,
             }
         except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc))
+
+    @app.post("/api/test-telegram")
+    async def api_test_telegram(
+        _: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        settings = repo.get_all_settings(masked=False)
+        bot_token = (settings.get("telegram_bot_token") or "").strip()
+        chat_id = (settings.get("telegram_chat_id") or "").strip()
+        if not bot_token or not chat_id:
+            raise HTTPException(status_code=400, detail="Please save Telegram Bot Token and Chat ID first.")
+        biz = settings.get("business_name", "OmniAI Hub")
+        msg = f"✅ [TEST ALERT] {biz}\nOmniAI Hub Telegram notifications are connected and working!"
+        try:
+            await telegram_client.send_telegram_alert(bot_token=bot_token, chat_id=chat_id, text=msg)
+            repo.add_webhook_log("telegram", "telegram_test", 200, "Sent test alert to Telegram")
+            return {"ok": True, "detail": "Test alert sent to Telegram."}
+        except Exception as exc:
+            repo.add_webhook_log("telegram", "telegram_alert_error", 502, str(exc))
             raise HTTPException(status_code=502, detail=str(exc))
 
     @app.get("/api/kb")

@@ -289,12 +289,29 @@
                 <input type="number" min="1" max="20" step="1" name="multimodal_max_mb" />
               </label>
             </div>
-            <label class="field" title="Automatically extract customer name, phone, address, and product from chats into the Orders & Leads tab">
-              <span>Smart Order &amp; Lead Auto-Capture</span>
-              <select name="lead_capture_enabled">
-                <option value="true">Enabled (Auto-Extract Orders &amp; Leads)</option>
-                <option value="false">Disabled</option>
-              </select>
+            <div class="grid-2">
+              <label class="field" title="Automatically extract customer name, phone, address, and product from chats into the Orders & Leads tab">
+                <span>Smart Order &amp; Lead Auto-Capture</span>
+                <select name="lead_capture_enabled">
+                  <option value="true">Enabled (Auto-Extract Orders &amp; Leads)</option>
+                  <option value="false">Disabled</option>
+                </select>
+              </label>
+              <label class="field" title="Auto-pause AI when customer is angry, asks for refund, or requests a human agent">
+                <span>Auto Human Handoff Detection</span>
+                <select name="auto_handoff_enabled">
+                  <option value="true">Enabled (Auto-Pause AI)</option>
+                  <option value="false">Disabled</option>
+                </select>
+              </label>
+            </div>
+            <label class="field" title="Optional extra Bengali/English comma-separated keywords that trigger instant human takeover">
+              <span>Custom Handoff Trigger Keywords (Comma-separated, Optional)</span>
+              <input type="text" name="handoff_custom_keywords" placeholder="e.g., warranty claim, boss, জরুরি, বসের সাথে কথা" />
+            </label>
+            <label class="field">
+              <span>Auto-Handoff Acknowledgment Message (Sent when AI pauses for human takeover)</span>
+              <textarea name="handoff_ack_message" rows="2"></textarea>
             </label>
 
             <h4 class="section-sub">Secondary / Fallback LLM (Auto-Failover)</h4>
@@ -464,6 +481,44 @@
               <span>Page Access Token</span>
               <input type="password" name="messenger_page_token" placeholder="EAA..." />
             </label>
+          </div>
+
+          <h4 class="section-sub">Telegram Bot Instant Alerts (Handoff &amp; New Orders)</h4>
+          <div class="grid-2">
+            <label class="field">
+              <span>Telegram Alerts Master Switch</span>
+              <select name="telegram_alerts_enabled">
+                <option value="false">Disabled</option>
+                <option value="true">Enabled (Send Instant Alerts)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Telegram Chat ID (Personal or Group ID)</span>
+              <input type="text" name="telegram_chat_id" placeholder="e.g., 123456789 or -1001234567890" />
+            </label>
+          </div>
+          <label class="field">
+            <span>Telegram Bot Token (From @BotFather, Encrypted at rest)</span>
+            <input type="password" name="telegram_bot_token" placeholder="123456:ABC-DEF..." />
+          </label>
+          <div class="grid-2">
+            <label class="field">
+              <span>Alert on Auto Human Handoff</span>
+              <select name="telegram_alert_on_handoff">
+                <option value="true">Yes (Angry / Refund / Human Request)</option>
+                <option value="false">No</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Alert on New Captured Order</span>
+              <select name="telegram_alert_on_order">
+                <option value="true">Yes (Instant New Order Alert)</option>
+                <option value="false">No</option>
+              </select>
+            </label>
+          </div>
+          <div style="margin-top: 8px;">
+            <button type="button" id="test-telegram-btn" class="btn btn-secondary btn-sm">Send Test Telegram Alert</button>
           </div>
         </form>
       </section>

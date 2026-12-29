@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 
 from app.database import Database
 from app.debouncer import MessageDebouncer
+from app.handoff import detect_handoff_trigger
 from app.lead_extractor import extract_lead_from_chat
 from app.llm_client import LLMResult, generate_ai_reply, retrieve_relevant_kb
 from app.main import create_app
@@ -869,3 +870,149 @@ def test_leads_api_crud_status_update_and_csv_export(tmp_path: Path) -> None:
     deleted = client.delete(f"/api/leads/{lead_id}")
     assert deleted.status_code == 200
     assert client.get("/api/leads").json() == []
+
+
+def test_handoff_detector_bengali_banglish_english_and_custom_keywords() -> None:
+    """Auto-handoff detector catches angry, refund, human-request, and custom keywords without false positives."""
+    assert detect_handoff_trigger("ভাই ডিসপ্লে পরিবর্তনের দাম কত?") is None
+    assert detect_handoff_trigger("অর্ডার কনফার্ম করুন, মিরপুর ১০") is None
+
+    angry = detect_handoff_trigger("আপনারা একদম বাটপার, বাজে সার্ভিস দিচ্ছেন!")
+    assert angry is not None
+    assert angry.category == "angry_escalation"
+
+    refund = detect_handoff_trigger("আমার পণ্য নষ্ট এসেছে, টাকা ফেরত চাই")
+    assert refund is not None
+    assert refund.category == "refund_dispute"
+
+    human = detect_handoff_trigger("I want to talk to a human agent please")
+    assert human is not None
+    assert human.category == "human_request"
+
+    custom = detect_handoff_trigger("ভাই warranty claim করতে চাই", custom_keywords="warranty claim, জরুরি")
+    assert custom is not None
+    assert custom.category == "custom_keyword"
+    assert custom.matched_keyword == "warranty claim"
+
+
+def test_auto_handoff_pauses_ai_sends_ack_and_telegram_alert(tmp_path: Path) -> None:
+    """Angry/refund message auto-pauses AI, skips LLM, sends ack to customer, and alerts Telegram."""
+    db = Database(db_path=tmp_path / "handoff_e2e.db")
+    db.update_settings(
+        {
+            "business_name": "Mobile Doctor",
+            "whatsapp_phone_number_id": "111",
+            "whatsapp_access_token": "EAA_WA",
+            "auto_handoff_enabled": "true",
+            "handoff_ack_message": "আমাদের প্রতিনিধি শীঘ্রই যোগাযোগ করবেন।",
+            "telegram_alerts_enabled": "true",
+            "telegram_bot_token": "12345:SECRET_BOT_TOKEN",
+            "telegram_chat_id": "99887766",
+            "telegram_alert_on_handoff": "true",
+        }
+    )
+    contact = db.upsert_contact("whatsapp", "8801744444444", "Kamal")
+    db.record_message(
+        contact_id=contact["id"],
+        platform="whatsapp",
+        direction="inbound",
+        sender_type="customer",
+        external_msg_id="w.ho.1",
+        content="ভাই আমার টাকা ফেরত দিন, রিফান্ড চাই!",
+    )
+
+    async def _run() -> None:
+        with (
+            patch("app.llm_client.generate_ai_reply", new=AsyncMock()) as mock_llm,
+            patch("app.meta_client.send_whatsapp_text", new=AsyncMock(return_value=["wamid.out.ack"])) as mock_wa,
+            patch("app.meta_client.mark_whatsapp_read", new=AsyncMock()),
+            patch("app.telegram_client.send_telegram_alert", new=AsyncMock(return_value={"ok": True})) as mock_tg,
+        ):
+            await dispatch_ai_reply(
+                db,
+                contact["id"],
+                InboundMessage("whatsapp", "8801744444444", "Kamal", "w.ho.1", "ভাই আমার টাকা ফেরত দিন, রিফান্ড চাই!"),
+            )
+            assert mock_llm.await_count == 0
+            assert mock_wa.await_count == 1
+            assert mock_wa.await_args.kwargs["text"] == "আমাদের প্রতিনিধি শীঘ্রই যোগাযোগ করবেন।"
+            assert mock_tg.await_count == 1
+            tg_kwargs = mock_tg.await_args.kwargs
+            assert tg_kwargs["bot_token"] == "12345:SECRET_BOT_TOKEN"
+            assert tg_kwargs["chat_id"] == "99887766"
+            assert "HUMAN HANDOFF" in tg_kwargs["text"]
+            assert "Kamal" in tg_kwargs["text"]
+
+        updated_contact = db.get_contact(contact["id"])
+        assert updated_contact is not None
+        assert updated_contact["ai_paused"] == 1
+        logs = db.list_webhook_logs(limit=10)
+        assert any(l["event_type"] == "auto_handoff" for l in logs)
+        assert any(l["event_type"] == "telegram_alert_sent" for l in logs)
+
+    asyncio.run(_run())
+
+
+def test_new_order_telegram_alert_token_masking_and_test_endpoint(tmp_path: Path) -> None:
+    """New orders trigger Telegram alerts, bot token is Fernet-masked, and /api/test-telegram works."""
+    app = create_app(db_path=tmp_path / "tg_order.db")
+    client = TestClient(app)
+    client.post("/api/auth/setup", json={"username": "nadim", "password": "StrongPassword123!"})
+
+    res = client.put(
+        "/api/settings",
+        json={
+            "business_name": "Mobile Doctor",
+            "whatsapp_phone_number_id": "111",
+            "whatsapp_access_token": "EAA_WA",
+            "telegram_alerts_enabled": "true",
+            "telegram_bot_token": "999999:SUPER_SECRET_TG_TOKEN",
+            "telegram_chat_id": "-100555666",
+            "telegram_alert_on_order": "true",
+        },
+    )
+    assert res.status_code == 200
+    assert res.json()["telegram_bot_token"] == SECRET_MASK
+
+    with patch("app.telegram_client.send_telegram_alert", new=AsyncMock(return_value={"ok": True})) as mock_tg_test:
+        test_res = client.post("/api/test-telegram")
+        assert test_res.status_code == 200
+        assert test_res.json()["ok"] is True
+        assert mock_tg_test.await_count == 1
+        assert mock_tg_test.await_args.kwargs["bot_token"] == "999999:SUPER_SECRET_TG_TOKEN"
+
+    # End-to-end new order triggers Telegram alert; even if Telegram fails, AI reply still delivers
+    db = app.state.db
+    contact = db.upsert_contact("whatsapp", "8801766666666", "Farhan")
+    order_text = "অর্ডার কনফার্ম করুন\nনাম: ফারহান\nফোন: 01766666666\nঠিকানা: উত্তরা, ঢাকা\nপ্রোডাক্ট: iPhone Battery"
+    db.record_message(
+        contact_id=contact["id"],
+        platform="whatsapp",
+        direction="inbound",
+        sender_type="customer",
+        external_msg_id="w.ord.tg1",
+        content=order_text,
+    )
+    fake_llm = LLMResult(reply_text="আপনার অর্ডারটি কনফার্ম করা হয়েছে!", tokens_used=50, latency_ms=120, matched_kb_titles=[])
+
+    async def _run_order() -> None:
+        with (
+            patch("app.llm_client.generate_ai_reply", new=AsyncMock(return_value=fake_llm)),
+            patch("app.meta_client.send_whatsapp_text", new=AsyncMock(return_value=["wamid.out.ord"])) as mock_wa,
+            patch("app.meta_client.mark_whatsapp_read", new=AsyncMock()),
+            patch("app.telegram_client.send_telegram_alert", new=AsyncMock(side_effect=RuntimeError("Telegram timeout"))) as mock_tg_ord,
+        ):
+            await dispatch_ai_reply(
+                db,
+                contact["id"],
+                InboundMessage("whatsapp", "8801766666666", "Farhan", "w.ord.tg1", order_text),
+            )
+            assert mock_tg_ord.await_count == 1
+            assert "NEW ORDER" in mock_tg_ord.await_args.kwargs["text"]
+            assert "01766666666" in mock_tg_ord.await_args.kwargs["text"]
+            assert mock_wa.await_count == 1  # AI reply still succeeds even when Telegram errors
+
+        logs = db.list_webhook_logs(limit=15)
+        assert any(l["event_type"] == "telegram_alert_error" for l in logs)
+
+    asyncio.run(_run_order())
