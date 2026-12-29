@@ -203,7 +203,20 @@ async function loadSettings() {
     const form = document.getElementById(formId);
     for (const [k, v] of Object.entries(s)) {
       const input = form.elements.namedItem(k);
-      if (input) input.value = v ?? "";
+      if (!input) continue;
+      if (input.type === "password") {
+        if (!input.dataset.defaultPlaceholder) {
+          input.dataset.defaultPlaceholder = input.placeholder || "Paste key / token";
+        }
+        const hasSecret = v === "••••••••" || Boolean(v);
+        input.dataset.hasSecret = hasSecret ? "true" : "false";
+        input.value = "";
+        input.placeholder = hasSecret
+          ? "Saved (••••••••) — leave blank to keep or paste new key"
+          : input.dataset.defaultPlaceholder;
+      } else {
+        input.value = v ?? "";
+      }
     }
   }
   syncBusinessDaysToUI(s.business_hours_days || "sat,sun,mon,tue,wed,thu");
@@ -283,7 +296,13 @@ document.getElementById("toggle-comment-auto").addEventListener("change", (e) =>
 /* --- Save AI & Meta Settings --- */
 function collectForm(form) {
   const out = {};
-  new FormData(form).forEach((v, k) => { out[k] = v; });
+  new FormData(form).forEach((v, k) => {
+    const el = form.elements.namedItem(k);
+    if (el && el.type === "password" && String(v).trim() === "" && el.dataset.hasSecret === "true") {
+      return;
+    }
+    out[k] = v;
+  });
   return out;
 }
 
@@ -532,7 +551,7 @@ async function loadLeads() {
       <tr>
         <td class="small muted">${esc((item.created_at || "").replace("T", " ").replace("Z", ""))}</td>
         <td><span class="badge ${item.platform === "whatsapp" ? "badge-wa" : item.platform === "messenger" ? "badge-fb" : "badge-paused"}">${esc(item.platform)}</span></td>
-        <td><span class="badge ${item.lead_type === "order" ? "badge-ok" : "badge-paused"}">${esc(item.lead_type)}</span></td>
+        <td><span class="badge ${item.lead_type === "appointment" ? "badge-fb" : item.lead_type === "order" ? "badge-ok" : "badge-paused"}">${esc(item.lead_type)}</span></td>
         <td><strong>${esc(item.customer_name || "-")}</strong></td>
         <td>${esc(item.phone || "-")}</td>
         <td>${esc(item.product || "-")}</td>
@@ -1877,4 +1896,26 @@ async function runAllModelsHealthCheck() {
 const modelChatHealthBtn = document.getElementById("model-chat-health-btn");
 if (modelChatHealthBtn) {
   modelChatHealthBtn.addEventListener("click", runAllModelsHealthCheck);
+}
+
+
+const loadClinicPresetBtn = document.getElementById("load-clinic-preset-btn");
+if (loadClinicPresetBtn) {
+  loadClinicPresetBtn.addEventListener("click", async () => {
+    if (!confirm("Apply starter System Prompt, Knowledge Base cards, and Comment-to-DM rule for কাটখাল ডিভাইস কসমেটিক মুসলমানি সেন্টার?")) {
+      return;
+    }
+    loadClinicPresetBtn.disabled = true;
+    loadClinicPresetBtn.textContent = "Applying...";
+    try {
+      const res = await api("/api/templates/clinic-preset", { method: "POST" });
+      await Promise.all([loadSettings(), loadKB(), loadCommentRules(), loadStatsAndLogs()]);
+      showToast(`Clinic setup applied (${res.kb_added} KB entries, ${res.comment_rules_added} comment rule added).`);
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      loadClinicPresetBtn.disabled = false;
+      loadClinicPresetBtn.textContent = "Load Clinic Setup";
+    }
+  });
 }
