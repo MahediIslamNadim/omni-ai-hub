@@ -185,7 +185,7 @@ function applyRolePermissions() {
 async function loadAllData() {
   const tasks = [loadStatsAndLogs(), loadAnalytics(), loadKB(), loadContacts(), loadLeads(), loadCannedReplies()];
   if (state.role === "admin") {
-    tasks.push(loadSettings(), loadCommentRules(), loadUsers(), loadBackups(), loadSecurityStatus(), loadMaintenanceStatus(), loadModelChatTargets());
+    tasks.push(loadSettings(), loadLlmPresets(), loadCommentRules(), loadUsers(), loadBackups(), loadSecurityStatus(), loadMaintenanceStatus(), loadModelChatTargets());
   }
   await Promise.all(tasks);
 }
@@ -1732,4 +1732,149 @@ if (modelChatClearBtn) {
 const modelChatTargetSelect = document.getElementById("model-chat-target");
 if (modelChatTargetSelect) {
   modelChatTargetSelect.addEventListener("change", updateModelChatStatusHint);
+}
+
+
+// --- Quick LLM Provider Presets & Parallel Health Diagnostics (v1.16.0) ---
+state.llmPresets = [];
+
+async function loadLlmPresets() {
+  if (state.role !== "admin") return;
+  const container = document.getElementById("llm-preset-buttons");
+  if (!container) return;
+  try {
+    const data = await api("/api/llm/presets");
+    state.llmPresets = data.presets || [];
+    container.innerHTML = "";
+    state.llmPresets.forEach((preset) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "llm-preset-btn";
+      btn.textContent = preset.name;
+      btn.title = preset.note || preset.base_url;
+      btn.addEventListener("click", () => applyLlmPreset(preset));
+      container.appendChild(btn);
+    });
+  } catch (err) {
+    console.warn("Could not load LLM presets:", err);
+  }
+}
+
+function applyLlmPreset(preset) {
+  const form = document.getElementById("ai-settings-form");
+  const slotEl = document.getElementById("llm-preset-slot");
+  const hintEl = document.getElementById("llm-preset-hint");
+  if (!form || !slotEl) return;
+
+  const slot = slotEl.value || "primary";
+  const models = preset.models || {};
+  const setVal = (name, val) => {
+    const field = form.elements.namedItem(name);
+    if (field && val !== undefined && val !== null) field.value = val;
+  };
+
+  if (slot === "primary") {
+    setVal("llm_base_url", preset.base_url);
+    if (models.primary) setVal("llm_model", models.primary);
+  } else if (slot === "fallback") {
+    setVal("llm_fallback_enabled", "true");
+    setVal("llm_fallback_base_url", preset.base_url);
+    if (models.fallback || models.primary) setVal("llm_fallback_model", models.fallback || models.primary);
+  } else if (slot === "vision") {
+    setVal("smart_routing_enabled", "true");
+    setVal("llm_vision_base_url", preset.base_url);
+    if (models.vision || models.primary) setVal("llm_vision_model", models.vision || models.primary);
+  } else if (slot === "audio") {
+    setVal("smart_routing_enabled", "true");
+    setVal("llm_audio_base_url", preset.base_url);
+    if (models.audio_stt) {
+      setVal("llm_audio_mode", "stt_to_text");
+      setVal("llm_audio_model", models.audio_stt);
+    } else if (models.audio_direct || models.primary) {
+      setVal("llm_audio_mode", "direct_audio");
+      setVal("llm_audio_model", models.audio_direct || models.primary);
+    }
+  } else if (slot === "video") {
+    setVal("smart_routing_enabled", "true");
+    setVal("llm_video_base_url", preset.base_url);
+    if (models.video || models.primary) setVal("llm_video_model", models.video || models.primary);
+  }
+
+  if (hintEl) {
+    hintEl.textContent = `${preset.name} applied to ${slot.toUpperCase()} (${preset.base_url}). ${preset.note || ""} Paste API key and click Save AI Settings.`;
+  }
+  showToast(`${preset.name} applied to ${slot} slot — remember to click Save AI Settings`);
+}
+
+async function runAllModelsHealthCheck() {
+  const btn = document.getElementById("model-chat-health-btn");
+  const grid = document.getElementById("model-health-results");
+  const statusEl = document.getElementById("model-chat-status");
+  if (!grid) return;
+
+  grid.classList.remove("hidden");
+  grid.innerHTML = `<div class="muted small">Running parallel connectivity checks across all configured models...</div>`;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Checking...";
+  }
+  if (statusEl) statusEl.textContent = "Checking all configured model endpoints...";
+
+  try {
+    const data = await api("/api/llm/health-check", {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    const results = data.results || [];
+    const summary = data.summary || {};
+    grid.innerHTML = results
+      .map((item) => {
+        const badgeClass =
+          item.status === "ok"
+            ? "health-badge-ok"
+            : item.status === "error"
+            ? "health-badge-error"
+            : "health-badge-muted";
+        const badgeText =
+          item.status === "ok"
+            ? `OK · ${item.latency_ms} ms`
+            : item.status === "error"
+            ? "Failed"
+            : "Not Set";
+        const endpointLine = item.resolved_endpoint
+          ? `<div class="model-health-meta">${esc(item.resolved_endpoint)}</div>`
+          : "";
+        const errLine = item.error
+          ? `<div class="model-health-error">${esc(item.error)}</div>`
+          : "";
+        return `
+          <div class="model-health-card">
+            <div class="model-health-card-head">
+              <span class="model-health-name">${esc(item.label)}</span>
+              <span class="health-badge ${badgeClass}">${esc(badgeText)}</span>
+            </div>
+            <div class="model-health-meta">Model: ${esc(item.model || "—")}</div>
+            ${endpointLine}
+            ${errLine}
+          </div>
+        `;
+      })
+      .join("");
+    if (statusEl) {
+      statusEl.textContent = `Health Check: ${summary.healthy || 0}/${summary.configured || 0} configured models healthy${summary.failed ? ` (${summary.failed} failed)` : ""}.`;
+    }
+  } catch (err) {
+    grid.innerHTML = `<div class="model-health-error">Health check failed: ${esc(err.message)}</div>`;
+    if (statusEl) statusEl.textContent = `Health check error: ${err.message}`;
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "Check All Models";
+    }
+  }
+}
+
+const modelChatHealthBtn = document.getElementById("model-chat-health-btn");
+if (modelChatHealthBtn) {
+  modelChatHealthBtn.addEventListener("click", runAllModelsHealthCheck);
 }
