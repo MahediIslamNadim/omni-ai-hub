@@ -47,6 +47,7 @@
         <button class="nav-item" data-tab="leads">Orders &amp; Leads <span id="leads-unread-badge" class="nav-badge hidden">0</span></button>
         <button class="nav-item" data-tab="comments" data-admin-only="true">Comment-to-DM</button>
         <button class="nav-item" data-tab="ai-studio" data-admin-only="true">Automation &amp; Models</button>
+        <button class="nav-item" data-tab="model-chat" data-admin-only="true">Model Test Chat</button>
         <button class="nav-item" data-tab="kb">Knowledge Base</button>
         <button class="nav-item" data-tab="channels" data-admin-only="true">Meta Channels</button>
         <button class="nav-item" data-tab="team-backups" data-admin-only="true">Team &amp; Backups</button>
@@ -673,6 +674,42 @@
               <pre id="test-llm-reply"></pre>
             </div>
           </div>
+        </div>
+      </section>
+
+      <section id="tab-model-chat" class="tab-panel" data-admin-only="true">
+        <div class="card model-chat-card">
+          <div class="model-chat-toolbar">
+            <div class="model-chat-target-group">
+              <label for="model-chat-target" class="bar-label">Model Target:</label>
+              <select id="model-chat-target"></select>
+            </div>
+            <div class="model-chat-toolbar-actions">
+              <button type="button" id="model-chat-ping-btn" class="btn btn-secondary btn-sm">Ping Test</button>
+              <button type="button" id="model-chat-clear-btn" class="btn btn-ghost btn-sm">Clear Chat</button>
+            </div>
+          </div>
+
+          <div class="model-chat-options">
+            <label class="checkbox-row model-chat-check">
+              <input type="checkbox" id="model-chat-use-kb" checked />
+              <span>Use Knowledge Base</span>
+            </label>
+            <label class="checkbox-row model-chat-check">
+              <input type="checkbox" id="model-chat-use-prompt" checked />
+              <span>Use System Prompt</span>
+            </label>
+            <span id="model-chat-status" class="muted small">Ready to test your configured models.</span>
+          </div>
+
+          <div id="model-chat-messages" class="model-chat-messages">
+            <div class="empty-state full-center">Send a message or click Ping Test to verify if your AI model responds properly.</div>
+          </div>
+
+          <form id="model-chat-form" class="model-chat-composer">
+            <input type="text" id="model-chat-input" placeholder="Type a test message (Bangla or English)..." autocomplete="off" required />
+            <button type="submit" id="model-chat-send-btn" class="btn btn-primary">Send</button>
+          </form>
         </div>
       </section>
 
