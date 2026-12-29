@@ -812,7 +812,7 @@ function appendMessageToOpenThread(msg) {
   const div = document.createElement("div");
   div.className = `msg-bubble ${cls}`;
   div.setAttribute("data-msg-id", String(msg.id));
-  div.innerHTML = `<div>${esc(msg.content)}</div><div class="msg-meta">${label} &middot; ${esc(m.created_at)}${err}</div>`;
+  div.innerHTML = `<div>${esc(msg.content)}</div><div class="msg-meta">${label} &middot; ${esc(msg.created_at)}${err}</div>`;
   msgBox.appendChild(div);
   msgBox.scrollTop = msgBox.scrollHeight;
 }
