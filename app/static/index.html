@@ -44,6 +44,7 @@
       <nav class="nav-list">
         <button class="nav-item active" data-tab="overview">Overview</button>
         <button class="nav-item" data-tab="inbox">Unified Inbox</button>
+        <button class="nav-item" data-tab="leads">Orders &amp; Leads</button>
         <button class="nav-item" data-tab="ai-studio">AI &amp; Prompt Studio</button>
         <button class="nav-item" data-tab="kb">Knowledge Base</button>
         <button class="nav-item" data-tab="channels">Meta Channels</button>
@@ -86,8 +87,8 @@
             <div class="kpi-value accent-green" id="kpi-ai-replies">0</div>
           </div>
           <div class="kpi-card">
-            <div class="kpi-label">Human Takeover Active</div>
-            <div class="kpi-value accent-amber" id="kpi-paused">0</div>
+            <div class="kpi-label">New Orders / Leads</div>
+            <div class="kpi-value accent-amber" id="kpi-leads-new">0</div>
           </div>
           <div class="kpi-card">
             <div class="kpi-label">Avg AI Latency</div>
@@ -129,9 +130,10 @@
                 <div id="wa-quota-bar" class="progress-fill" style="width: 0%"></div>
               </div>
               <div class="muted small">
-                Messenger replies this month: <strong id="fb-month-count">0</strong> &middot;
-                Failed deliveries (month): <strong id="failed-month-count">0</strong> &middot;
-                Active KB articles: <strong id="kb-active-count">0</strong>
+                Messenger replies (month): <strong id="fb-month-count">0</strong> &middot;
+                Human takeover active: <strong id="kpi-paused">0</strong> &middot;
+                Failed (month): <strong id="failed-month-count">0</strong> &middot;
+                Active KB: <strong id="kb-active-count">0</strong>
               </div>
             </div>
           </div>
@@ -181,6 +183,50 @@
                 <button type="submit" class="btn btn-primary">Send</button>
               </form>
             </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-leads" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <h3>Captured Orders &amp; Customer Leads</h3>
+            <button type="button" id="export-leads-csv-btn" class="btn btn-primary btn-sm">Export CSV</button>
+          </div>
+          <div class="leads-toolbar">
+            <input type="text" id="leads-search" placeholder="Search name, phone, product, or address..." />
+            <select id="leads-type-filter">
+              <option value="">All Types</option>
+              <option value="order">Orders</option>
+              <option value="lead">Leads</option>
+            </select>
+            <select id="leads-status-filter">
+              <option value="">All Statuses</option>
+              <option value="new">New</option>
+              <option value="confirmed">Confirmed</option>
+              <option value="completed">Completed</option>
+              <option value="cancelled">Cancelled</option>
+            </select>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Channel</th>
+                  <th>Type</th>
+                  <th>Customer</th>
+                  <th>Phone</th>
+                  <th>Product / Service</th>
+                  <th>Address</th>
+                  <th>Status</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="leads-tbody">
+                <tr><td colspan="9" class="empty-state">No orders or leads captured yet.</td></tr>
+              </tbody>
+            </table>
           </div>
         </div>
       </section>
@@ -243,6 +289,13 @@
                 <input type="number" min="1" max="20" step="1" name="multimodal_max_mb" />
               </label>
             </div>
+            <label class="field" title="Automatically extract customer name, phone, address, and product from chats into the Orders & Leads tab">
+              <span>Smart Order &amp; Lead Auto-Capture</span>
+              <select name="lead_capture_enabled">
+                <option value="true">Enabled (Auto-Extract Orders &amp; Leads)</option>
+                <option value="false">Disabled</option>
+              </select>
+            </label>
 
             <h4 class="section-sub">Secondary / Fallback LLM (Auto-Failover)</h4>
             <div class="grid-2">

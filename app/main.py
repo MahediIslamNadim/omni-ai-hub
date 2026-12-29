@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import logging
 import secrets
 from contextlib import asynccontextmanager
@@ -62,6 +64,34 @@ class ToggleAIPayload(BaseModel):
     paused: bool
 
 
+class LeadCreatePayload(BaseModel):
+    lead_type: str = Field(default="order")
+    platform: str = Field(default="manual")
+    customer_name: str = Field(default="", max_length=120)
+    phone: str = Field(default="", max_length=40)
+    address: str = Field(default="", max_length=240)
+    product: str = Field(default="", max_length=200)
+    notes: str = Field(default="", max_length=500)
+
+
+class LeadUpdatePayload(BaseModel):
+    status: str | None = None
+    lead_type: str | None = None
+    customer_name: str | None = Field(default=None, max_length=120)
+    phone: str | None = Field(default=None, max_length=40)
+    address: str | None = Field(default=None, max_length=240)
+    product: str | None = Field(default=None, max_length=200)
+    notes: str | None = Field(default=None, max_length=500)
+
+
+def _csv_safe(value: Any) -> str:
+    """Prevent spreadsheet formula injection when exporting CSV cells."""
+    text = str(value or "")
+    if text and text[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return f"'{text}"
+    return text
+
+
 def create_app(db_path: Path | str | None = None) -> FastAPI:
     db = Database(db_path=db_path)
 
@@ -75,7 +105,7 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
         yield
         await debouncer.flush_all()
 
-    app = FastAPI(title="OmniAI Hub", version="1.3.0", lifespan=lifespan)
+    app = FastAPI(title="OmniAI Hub", version="1.4.0", lifespan=lifespan)
     app.state.db = db
     app.state.debouncer = debouncer
 
@@ -366,6 +396,102 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
                 error_detail=str(exc),
             )
             raise HTTPException(status_code=502, detail=str(exc))
+
+    # --- Orders & Leads API ---
+
+    @app.get("/api/leads")
+    async def api_list_leads(
+        lead_status: str | None = Query(default=None, alias="status"),
+        lead_type: str | None = Query(default=None),
+        search: str | None = Query(default=None),
+        _: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> list[dict[str, Any]]:
+        return repo.list_leads(status=lead_status, lead_type=lead_type, search=search)
+
+    @app.post("/api/leads", status_code=201)
+    async def api_create_lead(
+        body: LeadCreatePayload,
+        _: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        saved, _ = repo.upsert_captured_lead(
+            contact_id=None,
+            platform=body.platform,
+            lead_type=body.lead_type,
+            customer_name=body.customer_name,
+            phone=body.phone,
+            address=body.address,
+            product=body.product,
+            notes=body.notes,
+        )
+        return saved
+
+    @app.patch("/api/leads/{lead_id}")
+    async def api_update_lead(
+        lead_id: int,
+        body: LeadUpdatePayload,
+        _: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        updated = repo.update_lead(
+            lead_id,
+            status=body.status,
+            lead_type=body.lead_type,
+            customer_name=body.customer_name,
+            phone=body.phone,
+            address=body.address,
+            product=body.product,
+            notes=body.notes,
+        )
+        if not updated:
+            raise HTTPException(status_code=404, detail="Lead/Order not found.")
+        return updated
+
+    @app.delete("/api/leads/{lead_id}")
+    async def api_delete_lead(
+        lead_id: int,
+        _: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, bool]:
+        if not repo.delete_lead(lead_id):
+            raise HTTPException(status_code=404, detail="Lead/Order not found.")
+        return {"deleted": True}
+
+    @app.get("/api/leads/export.csv")
+    async def api_export_leads_csv(
+        lead_status: str | None = Query(default=None, alias="status"),
+        lead_type: str | None = Query(default=None),
+        search: str | None = Query(default=None),
+        _: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> Response:
+        rows = repo.list_leads(status=lead_status, lead_type=lead_type, search=search, limit=5000)
+        buf = io.StringIO()
+        # UTF-8 BOM ensures Excel opens Bengali text cleanly
+        buf.write("\ufeff")
+        writer = csv.writer(buf)
+        writer.writerow(["ID", "Created At", "Platform", "Type", "Status", "Customer Name", "Phone", "Product", "Address", "Notes"])
+        for r in rows:
+            writer.writerow(
+                [
+                    r["id"],
+                    r["created_at"],
+                    r["platform"],
+                    r["lead_type"],
+                    r["status"],
+                    _csv_safe(r["customer_name"]),
+                    _csv_safe(r["phone"]),
+                    _csv_safe(r["product"]),
+                    _csv_safe(r["address"]),
+                    _csv_safe(r["notes"]),
+                ]
+            )
+        return Response(
+            content=buf.getvalue().encode("utf-8"),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="omni-ai-leads.csv"'},
+        )
 
     @app.get("/api/logs")
     async def api_logs(

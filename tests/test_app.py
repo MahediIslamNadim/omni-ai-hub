@@ -1,4 +1,4 @@
-"""Automated end-to-end tests for OmniAI Hub (auth, encryption, webhooks, KB, handoff, debouncing, multi-LLM fallback, multimodal)."""
+"""Automated end-to-end tests for OmniAI Hub (auth, encryption, webhooks, KB, handoff, debouncing, multi-LLM, multimodal, leads)."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 
 from app.database import Database
 from app.debouncer import MessageDebouncer
+from app.lead_extractor import extract_lead_from_chat
 from app.llm_client import LLMResult, generate_ai_reply, retrieve_relevant_kb
 from app.main import create_app
 from app.meta_client import download_messenger_media, download_whatsapp_media
@@ -716,3 +717,155 @@ def test_debounced_image_plus_text_end_to_end_multimodal(tmp_path: Path) -> None
         assert any(l["event_type"] == "media_downloaded" for l in logs)
 
     asyncio.run(_run())
+
+
+def test_lead_extractor_bengali_banglish_and_english_orders() -> None:
+    """Extractor parses Bengali digits, labeled order fields, and ignores casual greetings."""
+    assert extract_lead_from_chat(current_message="হ্যালো ভাই, কেমন আছেন?") is None
+
+    kb = [{"title": "Samsung A52 Original Display", "keywords": "samsung, a52, display, ডিসপ্লে"}]
+    order = extract_lead_from_chat(
+        current_message="অর্ডার কনফার্ম করুন\nনাম: রাকিব হাসান\nফোন: ০১৭১২-৩৪৫৬৭৮\nঠিকানা: মিরপুর ১০, ঢাকা\nপ্রোডাক্ট: Samsung A52 Display",
+        kb_entries=kb,
+    )
+    assert order is not None
+    assert order.lead_type == "order"
+    assert order.customer_name == "রাকিব হাসান"
+    assert order.phone == "01712345678"
+    assert "মিরপুর ১০, ঢাকা" in order.address
+    assert "Samsung A52 Display" in order.product
+
+    # Multi-turn Banglish: product in earlier message, phone in current message
+    lead = extract_lead_from_chat(
+        current_message="ভাই আমাকে কল দিন +8801811223344",
+        recent_customer_messages=["Vai Samsung A52 display lagbe"],
+        contact_display_name="Tanvir",
+        kb_entries=kb,
+    )
+    assert lead is not None
+    assert lead.lead_type == "lead"
+    assert lead.customer_name == "Tanvir"
+    assert lead.phone == "01811223344"
+    assert lead.product == "Samsung A52 Original Display"
+
+
+def test_lead_capture_end_to_end_merges_and_respects_toggle(tmp_path: Path) -> None:
+    """Auto-captured leads enrich same-day open records per contact and skip when disabled."""
+    db = Database(db_path=tmp_path / "leads_proc.db")
+    db.update_settings({"whatsapp_phone_number_id": "111", "whatsapp_access_token": "EAA", "lead_capture_enabled": "true"})
+    db.create_kb("iPhone 13 Display", "Pricing", "iphone, display, ডিসপ্লে", "Original display 7500 BDT")
+    contact = db.upsert_contact("whatsapp", "8801788888888", "Arif")
+
+    fake_llm = LLMResult(reply_text="ধন্যবাদ, অর্ডার নোট করেছি।", tokens_used=60, latency_ms=150, matched_kb_titles=[])
+
+    async def _run() -> None:
+        with (
+            patch("app.llm_client.generate_ai_reply", new=AsyncMock(return_value=fake_llm)),
+            patch("app.meta_client.send_whatsapp_text", new=AsyncMock(return_value=["wamid.out.l1"])),
+            patch("app.meta_client.mark_whatsapp_read", new=AsyncMock()),
+        ):
+            # Turn 1: phone + product -> captured as lead
+            db.record_message(
+                contact_id=contact["id"],
+                platform="whatsapp",
+                direction="inbound",
+                sender_type="customer",
+                external_msg_id="w.l1",
+                content="iPhone 13 display লাগবে, আমার নাম্বার 01788888888",
+            )
+            await dispatch_ai_reply(
+                db,
+                contact["id"],
+                InboundMessage("whatsapp", "8801788888888", "Arif", "w.l1", "iPhone 13 display লাগবে, আমার নাম্বার 01788888888"),
+            )
+
+            # Turn 2: customer confirms order + gives address -> upgrades & enriches same lead row
+            db.record_message(
+                contact_id=contact["id"],
+                platform="whatsapp",
+                direction="inbound",
+                sender_type="customer",
+                external_msg_id="w.l2",
+                content="অর্ডার কনফার্ম করুন, ঠিকানা: জিন্দাবাজার, সিলেট",
+            )
+            await dispatch_ai_reply(
+                db,
+                contact["id"],
+                InboundMessage("whatsapp", "8801788888888", "Arif", "w.l2", "অর্ডার কনফার্ম করুন, ঠিকানা: জিন্দাবাজার, সিলেট"),
+            )
+
+        leads = db.list_leads()
+        assert len(leads) == 1
+        assert leads[0]["lead_type"] == "order"
+        assert leads[0]["phone"] == "01788888888"
+        assert "জিন্দাবাজার, সিলেট" in leads[0]["address"]
+        assert leads[0]["product"] == "iPhone 13 Display"
+        logs = db.list_webhook_logs(limit=10)
+        assert any(l["event_type"] == "order_captured" for l in logs)
+
+        # Disabled toggle skips capture
+        db.update_settings({"lead_capture_enabled": "false"})
+        contact2 = db.upsert_contact("messenger", "PSID_NO_CAP", "NoCap")
+        db.record_message(
+            contact_id=contact2["id"],
+            platform="messenger",
+            direction="inbound",
+            sender_type="customer",
+            external_msg_id="m.nc1",
+            content="অর্ডার করুন 01911223344 মিরপুর ঢাকা",
+        )
+        with (
+            patch("app.llm_client.generate_ai_reply", new=AsyncMock(return_value=fake_llm)),
+            patch("app.meta_client.send_messenger_text", new=AsyncMock(return_value=["m.out.nc1"])),
+            patch("app.meta_client.send_messenger_typing", new=AsyncMock()),
+        ):
+            await dispatch_ai_reply(
+                db,
+                contact2["id"],
+                InboundMessage("messenger", "PSID_NO_CAP", "NoCap", "m.nc1", "অর্ডার করুন 01911223344 মিরপুর ঢাকা"),
+            )
+        assert len(db.list_leads()) == 1
+
+    asyncio.run(_run())
+
+
+def test_leads_api_crud_status_update_and_csv_export(tmp_path: Path) -> None:
+    """Orders/Leads API supports create, filter, status update, delete, and UTF-8 CSV export with formula sanitization."""
+    app = create_app(db_path=tmp_path / "leads_api.db")
+    client = TestClient(app)
+    client.post("/api/auth/setup", json={"username": "nadim", "password": "StrongPassword123!"})
+
+    created = client.post(
+        "/api/leads",
+        json={
+            "lead_type": "order",
+            "platform": "whatsapp",
+            "customer_name": "=CMD|সালমান",
+            "phone": "01711000001",
+            "address": "কদমচাল বাজার, সিলেট",
+            "product": "Samsung LCD",
+            "notes": "Urgent",
+        },
+    )
+    assert created.status_code == 201
+    lead_id = created.json()["id"]
+
+    listed = client.get("/api/leads", params={"lead_type": "order", "search": "01711000001"}).json()
+    assert len(listed) == 1
+    assert listed[0]["status"] == "new"
+
+    updated = client.patch(f"/api/leads/{lead_id}", json={"status": "confirmed"})
+    assert updated.status_code == 200
+    assert updated.json()["status"] == "confirmed"
+
+    csv_resp = client.get("/api/leads/export.csv")
+    assert csv_resp.status_code == 200
+    assert "text/csv" in csv_resp.headers["content-type"]
+    csv_text = csv_resp.content.decode("utf-8-sig")
+    assert "Customer Name,Phone,Product,Address,Notes" in csv_text
+    assert "'=CMD|সালমান" in csv_text
+    assert "কদমচাল বাজার, সিলেট" in csv_text
+
+    deleted = client.delete(f"/api/leads/{lead_id}")
+    assert deleted.status_code == 200
+    assert client.get("/api/leads").json() == []

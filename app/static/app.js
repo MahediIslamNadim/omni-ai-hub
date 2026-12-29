@@ -5,12 +5,14 @@ const state = {
   selectedContactId: null,
   selectedContact: null,
   kbItems: [],
+  leads: [],
   pollTimer: null,
 };
 
 const TAB_META = {
   overview: ["Overview", "Real-time control over WhatsApp Business & Facebook Messenger AI"],
   inbox: ["Unified Inbox", "Monitor live conversations, pause AI, and reply manually"],
+  leads: ["Orders & Leads", "Auto-captured customer orders, phone numbers, addresses, and CSV export"],
   "ai-studio": ["AI & Prompt Studio", "Configure your LLM endpoint, persona, and run live tests"],
   kb: ["Knowledge Base", "Manage verified business facts, pricing, and policies for AI"],
   channels: ["Meta Channels", "Configure WhatsApp Cloud API, Facebook Page, and Webhook security"],
@@ -74,6 +76,9 @@ async function checkAuth() {
         loadContacts().catch(() => {});
         if (state.selectedContactId) loadThread(state.selectedContactId).catch(() => {});
       }
+      if (document.getElementById("tab-leads").classList.contains("active")) {
+        loadLeads().catch(() => {});
+      }
     }, 10000);
   }
 }
@@ -112,6 +117,7 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
     document.getElementById("page-title").textContent = TAB_META[tab][0];
     document.getElementById("page-desc").textContent = TAB_META[tab][1];
     if (tab === "inbox") loadContacts().catch(() => {});
+    if (tab === "leads") loadLeads().catch(() => {});
     if (tab === "kb") loadKB().catch(() => {});
   });
 });
@@ -120,7 +126,7 @@ document.getElementById("refresh-btn").addEventListener("click", () => loadAllDa
 
 /* --- Loaders --- */
 async function loadAllData() {
-  await Promise.all([loadSettings(), loadStatsAndLogs(), loadKB(), loadContacts()]);
+  await Promise.all([loadSettings(), loadStatsAndLogs(), loadKB(), loadContacts(), loadLeads()]);
 }
 
 async function loadSettings() {
@@ -144,6 +150,7 @@ async function loadStatsAndLogs() {
   const [st, logs] = await Promise.all([api("/api/stats"), api("/api/logs?limit=30")]);
   document.getElementById("kpi-inbound").textContent = st.today_inbound;
   document.getElementById("kpi-ai-replies").textContent = st.today_ai_replies;
+  document.getElementById("kpi-leads-new").textContent = st.leads_new ?? 0;
   document.getElementById("kpi-paused").textContent = st.paused_contacts;
   document.getElementById("kpi-latency").textContent = `${st.avg_latency_ms} ms`;
 
@@ -252,6 +259,71 @@ document.getElementById("test-llm-form").addEventListener("submit", async (e) =>
     btn.disabled = false;
     btn.textContent = "Run Live Test";
   }
+});
+
+/* --- Orders & Leads --- */
+function buildLeadsQueryParams() {
+  const q = document.getElementById("leads-search").value.trim();
+  const t = document.getElementById("leads-type-filter").value;
+  const s = document.getElementById("leads-status-filter").value;
+  const params = new URLSearchParams();
+  if (q) params.set("search", q);
+  if (t) params.set("lead_type", t);
+  if (s) params.set("status", s);
+  return params;
+}
+
+async function loadLeads() {
+  const params = buildLeadsQueryParams();
+  state.leads = await api(`/api/leads?${params.toString()}`);
+  const tbody = document.getElementById("leads-tbody");
+  if (!state.leads.length) {
+    tbody.innerHTML = `<tr><td colspan="9" class="empty-state">No orders or leads found.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = state.leads
+    .map(
+      (item) => `
+      <tr>
+        <td class="small muted">${esc((item.created_at || "").replace("T", " ").replace("Z", ""))}</td>
+        <td><span class="badge ${item.platform === "whatsapp" ? "badge-wa" : item.platform === "messenger" ? "badge-fb" : "badge-paused"}">${esc(item.platform)}</span></td>
+        <td><span class="badge ${item.lead_type === "order" ? "badge-ok" : "badge-paused"}">${esc(item.lead_type)}</span></td>
+        <td><strong>${esc(item.customer_name || "-")}</strong></td>
+        <td>${esc(item.phone || "-")}</td>
+        <td>${esc(item.product || "-")}</td>
+        <td class="small">${esc(item.address || "-")}</td>
+        <td>
+          <select class="status-select" onchange="updateLeadStatus(${item.id}, this.value)">
+            ${["new", "confirmed", "completed", "cancelled"]
+              .map((st) => `<option value="${st}" ${item.status === st ? "selected" : ""}>${st}</option>`)
+              .join("")}
+          </select>
+        </td>
+        <td><button class="btn btn-danger btn-sm" onclick="deleteLead(${item.id})">Delete</button></td>
+      </tr>`
+    )
+    .join("");
+}
+
+window.updateLeadStatus = async (leadId, newStatus) => {
+  await api(`/api/leads/${leadId}`, { method: "PATCH", body: JSON.stringify({ status: newStatus }) });
+  await loadStatsAndLogs();
+  showToast(`Lead #${leadId} marked as ${newStatus}.`);
+};
+
+window.deleteLead = async (leadId) => {
+  if (!confirm("Delete this order/lead record?")) return;
+  await api(`/api/leads/${leadId}`, { method: "DELETE" });
+  await Promise.all([loadLeads(), loadStatsAndLogs()]);
+  showToast("Order/Lead deleted.");
+};
+
+document.getElementById("leads-search").addEventListener("input", () => loadLeads());
+document.getElementById("leads-type-filter").addEventListener("change", () => loadLeads());
+document.getElementById("leads-status-filter").addEventListener("change", () => loadLeads());
+document.getElementById("export-leads-csv-btn").addEventListener("click", () => {
+  const params = buildLeadsQueryParams();
+  window.location.href = `/api/leads/export.csv?${params.toString()}`;
 });
 
 /* --- Knowledge Base --- */

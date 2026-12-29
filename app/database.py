@@ -46,6 +46,7 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "debounce_seconds": "4",
     "multimodal_enabled": "true",
     "multimodal_max_mb": "10",
+    "lead_capture_enabled": "true",
     "meta_verify_token": "",
     "meta_app_secret": "",
     "whatsapp_phone_number_id": "",
@@ -55,6 +56,9 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "whatsapp_monthly_quota": "1000",
     "whatsapp_enforce_quota": "false",
 }
+
+VALID_LEAD_TYPES = {"order", "lead"}
+VALID_LEAD_STATUSES = {"new", "confirmed", "completed", "cancelled"}
 
 
 def utc_now() -> str:
@@ -164,6 +168,28 @@ class Database:
                     summary TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS leads (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    contact_id INTEGER REFERENCES contacts(id) ON DELETE SET NULL,
+                    platform TEXT NOT NULL CHECK(platform IN ('whatsapp', 'messenger', 'manual')),
+                    lead_type TEXT NOT NULL CHECK(lead_type IN ('order', 'lead')) DEFAULT 'lead',
+                    customer_name TEXT NOT NULL DEFAULT '',
+                    phone TEXT NOT NULL DEFAULT '',
+                    address TEXT NOT NULL DEFAULT '',
+                    product TEXT NOT NULL DEFAULT '',
+                    notes TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL CHECK(status IN ('new', 'confirmed', 'completed', 'cancelled')) DEFAULT 'new',
+                    source_msg_id TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_leads_status_time
+                    ON leads(status, created_at DESC);
+
+                CREATE INDEX IF NOT EXISTS idx_leads_contact
+                    ON leads(contact_id);
                 """
             )
             now = utc_now()
@@ -423,6 +449,162 @@ class Database:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    # --- Orders & Leads ---
+
+    def upsert_captured_lead(
+        self,
+        *,
+        contact_id: int | None,
+        platform: str,
+        lead_type: str,
+        customer_name: str,
+        phone: str,
+        address: str,
+        product: str,
+        notes: str,
+        source_msg_id: str | None = None,
+    ) -> tuple[dict[str, Any], bool]:
+        """Insert a new order/lead or enrich today's open 'new' lead for the same contact."""
+        safe_type = lead_type if lead_type in VALID_LEAD_TYPES else "lead"
+        safe_platform = platform if platform in ("whatsapp", "messenger", "manual") else "manual"
+        now = utc_now()
+        today_prefix = f"{day_prefix_utc()}%"
+
+        with self.connect() as conn:
+            existing = None
+            if contact_id is not None:
+                existing = conn.execute(
+                    """
+                    SELECT * FROM leads
+                    WHERE contact_id = ? AND status = 'new' AND created_at LIKE ?
+                    ORDER BY id DESC LIMIT 1
+                    """,
+                    (contact_id, today_prefix),
+                ).fetchone()
+
+            if existing:
+                merged_type = "order" if (existing["lead_type"] == "order" or safe_type == "order") else "lead"
+                merged_name = customer_name.strip() or existing["customer_name"]
+                merged_phone = phone.strip() or existing["phone"]
+                merged_address = address.strip() or existing["address"]
+                merged_product = product.strip() or existing["product"]
+                merged_notes = notes.strip() or existing["notes"]
+                conn.execute(
+                    """
+                    UPDATE leads
+                    SET lead_type = ?, customer_name = ?, phone = ?, address = ?,
+                        product = ?, notes = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        merged_type,
+                        merged_name,
+                        merged_phone,
+                        merged_address,
+                        merged_product,
+                        merged_notes[:500],
+                        now,
+                        existing["id"],
+                    ),
+                )
+                row = conn.execute("SELECT * FROM leads WHERE id = ?", (existing["id"],)).fetchone()
+                return dict(row), False
+
+            cur = conn.execute(
+                """
+                INSERT INTO leads (
+                    contact_id, platform, lead_type, customer_name, phone,
+                    address, product, notes, status, source_msg_id, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?)
+                """,
+                (
+                    contact_id,
+                    safe_platform,
+                    safe_type,
+                    customer_name.strip(),
+                    phone.strip(),
+                    address.strip(),
+                    product.strip(),
+                    notes.strip()[:500],
+                    source_msg_id,
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM leads WHERE id = ?", (cur.lastrowid,)).fetchone()
+            return dict(row), True
+
+    def list_leads(
+        self,
+        *,
+        status: str | None = None,
+        lead_type: str | None = None,
+        search: str | None = None,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM leads WHERE 1=1"
+        params: list[Any] = []
+        if status in VALID_LEAD_STATUSES:
+            sql += " AND status = ?"
+            params.append(status)
+        if lead_type in VALID_LEAD_TYPES:
+            sql += " AND lead_type = ?"
+            params.append(lead_type)
+        if search:
+            sql += " AND (customer_name LIKE ? OR phone LIKE ? OR product LIKE ? OR address LIKE ?)"
+            like = f"%{search.strip()}%"
+            params.extend([like, like, like, like])
+        sql += " ORDER BY id DESC LIMIT ?"
+        params.append(limit)
+        with self.connect() as conn:
+            return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+    def update_lead(
+        self,
+        lead_id: int,
+        *,
+        status: str | None = None,
+        lead_type: str | None = None,
+        customer_name: str | None = None,
+        phone: str | None = None,
+        address: str | None = None,
+        product: str | None = None,
+        notes: str | None = None,
+    ) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM leads WHERE id = ?", (lead_id,)).fetchone()
+            if not row:
+                return None
+            next_status = status if status in VALID_LEAD_STATUSES else row["status"]
+            next_type = lead_type if lead_type in VALID_LEAD_TYPES else row["lead_type"]
+            conn.execute(
+                """
+                UPDATE leads
+                SET status = ?, lead_type = ?, customer_name = ?, phone = ?,
+                    address = ?, product = ?, notes = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    next_status,
+                    next_type,
+                    customer_name.strip() if customer_name is not None else row["customer_name"],
+                    phone.strip() if phone is not None else row["phone"],
+                    address.strip() if address is not None else row["address"],
+                    product.strip() if product is not None else row["product"],
+                    notes.strip()[:500] if notes is not None else row["notes"],
+                    utc_now(),
+                    lead_id,
+                ),
+            )
+            updated = conn.execute("SELECT * FROM leads WHERE id = ?", (lead_id,)).fetchone()
+            return dict(updated)
+
+    def delete_lead(self, lead_id: int) -> bool:
+        with self.connect() as conn:
+            cur = conn.execute("DELETE FROM leads WHERE id = ?", (lead_id,))
+            return cur.rowcount > 0
+
     def add_webhook_log(self, platform: str, event_type: str, status_code: int, summary: str) -> None:
         with self.connect() as conn:
             conn.execute(
@@ -516,6 +698,8 @@ class Database:
             ).fetchone()
             avg_latency_ms = int(avg_latency_row["avg_ms"] or 0)
             kb_active = int(conn.execute("SELECT COUNT(*) AS c FROM knowledge_base WHERE enabled = 1").fetchone()["c"])
+            leads_total = int(conn.execute("SELECT COUNT(*) AS c FROM leads").fetchone()["c"])
+            leads_new = int(conn.execute("SELECT COUNT(*) AS c FROM leads WHERE status = 'new'").fetchone()["c"])
 
         settings = self.get_all_settings(masked=True)
         wa_quota = int(settings.get("whatsapp_monthly_quota") or "1000")
@@ -531,6 +715,8 @@ class Database:
             "fb_month_sent": fb_month_sent,
             "avg_latency_ms": avg_latency_ms,
             "kb_active": kb_active,
+            "leads_total": leads_total,
+            "leads_new": leads_new,
             "ai_master_enabled": settings.get("ai_master_enabled") == "true",
             "whatsapp_enabled": settings.get("whatsapp_enabled") == "true",
             "messenger_enabled": settings.get("messenger_enabled") == "true",

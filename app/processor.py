@@ -1,4 +1,4 @@
-"""Inbound Meta webhook parser and async AI auto-reply pipeline with debouncing & multimodal media."""
+"""Inbound Meta webhook parser and async AI auto-reply pipeline with debouncing, multimodal media, and lead capture."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from app import llm_client, meta_client
+from app import lead_extractor, llm_client, meta_client
 from app.database import Database
 
 if TYPE_CHECKING:
@@ -241,6 +241,53 @@ async def _download_inbound_media(
     return downloaded
 
 
+def _maybe_capture_lead(
+    db: Database,
+    contact: dict[str, Any],
+    item: InboundMessage,
+    prior_history: list[dict[str, Any]],
+    kb_entries: list[dict[str, Any]],
+    settings: dict[str, str],
+) -> None:
+    """Auto-extract and persist customer order/lead details when enabled."""
+    if settings.get("lead_capture_enabled", "true") != "true":
+        return
+    if not item.text.strip():
+        return
+
+    recent_customer_msgs = [
+        m.get("content", "")
+        for m in prior_history
+        if m.get("direction") == "inbound" and m.get("content")
+    ]
+    extracted = lead_extractor.extract_lead_from_chat(
+        current_message=item.text,
+        recent_customer_messages=recent_customer_msgs,
+        contact_display_name=contact.get("display_name", ""),
+        kb_entries=kb_entries,
+    )
+    if not extracted:
+        return
+
+    saved, created = db.upsert_captured_lead(
+        contact_id=contact["id"],
+        platform=item.platform,
+        lead_type=extracted.lead_type,
+        customer_name=extracted.customer_name,
+        phone=extracted.phone,
+        address=extracted.address,
+        product=extracted.product,
+        notes=extracted.notes,
+        source_msg_id=item.external_msg_id or None,
+    )
+    event_type = "order_captured" if saved["lead_type"] == "order" else "lead_captured"
+    action = "Captured new" if created else "Updated"
+    details = " | ".join(
+        p for p in [saved.get("customer_name"), saved.get("phone"), saved.get("product")] if p
+    )
+    db.add_webhook_log(item.platform, event_type, 200, f"{action} {saved['lead_type']}: {details or 'details saved'}")
+
+
 async def dispatch_ai_reply(
     db: Database,
     contact_id: int,
@@ -299,16 +346,18 @@ async def dispatch_ai_reply(
             recipient_psid=item.sender_id,
         )
 
-    media_items = await _download_inbound_media(db, item, settings)
-    if not item.text.strip() and not media_items:
-        # Media-only message where multimodal is disabled or download failed
-        return
-
     history_limit = max(2, min(30, int(settings.get("history_window") or "10")))
     full_history = db.get_contact_messages(contact["id"], limit=history_limit + merged_count)
     # Exclude the current burst tail so the merged text is sent cleanly as the latest user turn
     prior_history = full_history[:-merged_count] if merged_count > 0 and len(full_history) >= merged_count else []
     kb_entries = db.list_kb(only_enabled=True)
+
+    _maybe_capture_lead(db, contact, item, prior_history, kb_entries, settings)
+
+    media_items = await _download_inbound_media(db, item, settings)
+    if not item.text.strip() and not media_items:
+        # Media-only message where multimodal is disabled or download failed
+        return
 
     reply_text = ""
     tokens_used = 0

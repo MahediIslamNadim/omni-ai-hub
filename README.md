@@ -4,6 +4,7 @@ Self-hosted, Docker-free (`venv` + `systemd` + `Nginx`) production web applicati
 
 ## Key Production Features
 - **Zero-SSH Configuration:** Manage System Prompt, Knowledge Base, LLM endpoints (`freellmapi`, Gemini OpenAI-compatible API, OpenAI, Groq), and Meta tokens directly in the Web UI.
+- **Smart Order & Lead Capture:** Automatically extracts customer name, Bangladesh/international phone number (including Bengali digits), address, and product/service from Bengali, Banglish, and English chats into SQLite, with a dedicated **Orders & Leads** dashboard tab, inline status management (`new`, `confirmed`, `completed`, `cancelled`), and UTF-8 Excel-ready **CSV Export**.
 - **Voice Note & Image (Multimodal) Support:** Automatically downloads incoming WhatsApp (Meta Media API) and Messenger images and voice notes (with configurable MB size limit) and passes them to multimodal LLMs (`image_url` + `input_audio`) so the AI can understand photos and Bengali/English voice messages.
 - **Multi-LLM Auto-Fallback:** Configure a secondary backup OpenAI-compatible LLM endpoint (with Fernet-encrypted API key and per-request timeout `3–60s`) so if your primary endpoint (e.g., `freellmapi`) times out or returns 429/5xx, OmniAI Hub seamlessly fails over to the backup model and logs an audit entry.
 - **Message Debouncing (Burst Merger):** Configurable per-contact debounce buffer (default `4s`, adjustable `0–30s` in Web UI) merges rapid back-to-back customer messages (including photo + follow-up text) into a single cohesive AI reply—saving both WhatsApp's 1,000 monthly free service replies and LLM tokens.
@@ -34,8 +35,9 @@ Self-hosted, Docker-free (`venv` + `systemd` + `Nginx`) production web applicati
 
 5. **Open `https://ai.yourdomain.com`** in your browser:
    - Create your admin username and password (First-Run Setup).
-   - Go to **AI & Prompt Studio** -> enter your primary `freellmapi` URL (e.g., `http://127.0.0.1:8000/v1`) and optionally enable a Secondary / Fallback LLM (e.g., Gemini OpenAI-compatible API `https://generativelanguage.googleapis.com/v1beta/openai/` or Groq) and Multimodal Image/Voice Note handling -> click **Run Live Test**.
+   - Go to **AI & Prompt Studio** -> enter your primary `freellmapi` URL (e.g., `http://127.0.0.1:8000/v1`) and optionally enable a Secondary / Fallback LLM (e.g., Gemini OpenAI-compatible API `https://generativelanguage.googleapis.com/v1beta/openai/` or Groq), Multimodal Image/Voice Note handling, and Smart Order & Lead Capture -> click **Run Live Test**.
    - Go to **Knowledge Base** -> add your business services, prices, and FAQs.
+   - Go to **Orders & Leads** -> track auto-captured customer orders/leads, update statuses, or export to CSV.
    - Go to **Meta Channels** -> copy the **Callback URL** and **Verify Token**, paste them into Meta Developer Portal (WhatsApp & Messenger Webhooks), and save your App Secret, Phone Number ID, Page ID, and Access Tokens.
 
 ## Useful Service Commands
