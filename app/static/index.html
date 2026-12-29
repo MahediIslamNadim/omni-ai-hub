@@ -404,6 +404,65 @@
               </label>
             </div>
 
+            <h4 class="section-sub">Business Hours &amp; Office Time Scheduling</h4>
+            <div id="schedule-status-banner" class="schedule-banner small muted">Schedule status: loading...</div>
+            <div class="grid-2">
+              <label class="field">
+                <span>Office Time Scheduling</span>
+                <select name="business_hours_enabled">
+                  <option value="false">Disabled (AI Always Active 24/7)</option>
+                  <option value="true">Enabled (Follow Business Hours)</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>AI Schedule Mode</span>
+                <select name="business_hours_mode">
+                  <option value="office_hours_ai">Office Hours Only (Send Away Msg When Closed)</option>
+                  <option value="after_hours_ai">After-Hours AI Only (Human Handles Office Hours)</option>
+                  <option value="always_ai_with_notice">24/7 AI + Off-Hours Closed Notice</option>
+                </select>
+              </label>
+            </div>
+            <div class="grid-3">
+              <label class="field">
+                <span>Timezone (IANA)</span>
+                <input type="text" name="business_hours_timezone" list="tz-presets" placeholder="Asia/Dhaka" />
+                <datalist id="tz-presets">
+                  <option value="Asia/Dhaka"></option>
+                  <option value="Asia/Kolkata"></option>
+                  <option value="Asia/Dubai"></option>
+                  <option value="UTC"></option>
+                  <option value="Europe/London"></option>
+                  <option value="America/New_York"></option>
+                </datalist>
+              </label>
+              <label class="field">
+                <span>Opening Time</span>
+                <input type="time" name="business_hours_start" />
+              </label>
+              <label class="field">
+                <span>Closing Time</span>
+                <input type="time" name="business_hours_end" />
+              </label>
+            </div>
+            <div class="field">
+              <span>Working Days</span>
+              <input type="hidden" name="business_hours_days" id="business-hours-days-input" />
+              <div class="days-grid" id="business-days-grid">
+                <label class="day-chip"><input type="checkbox" value="sat" /> Sat</label>
+                <label class="day-chip"><input type="checkbox" value="sun" /> Sun</label>
+                <label class="day-chip"><input type="checkbox" value="mon" /> Mon</label>
+                <label class="day-chip"><input type="checkbox" value="tue" /> Tue</label>
+                <label class="day-chip"><input type="checkbox" value="wed" /> Wed</label>
+                <label class="day-chip"><input type="checkbox" value="thu" /> Thu</label>
+                <label class="day-chip"><input type="checkbox" value="fri" /> Fri</label>
+              </div>
+            </div>
+            <label class="field">
+              <span>After-Hours Away Message (Used in Office Hours Only mode when closed)</span>
+              <textarea name="after_hours_message" rows="2"></textarea>
+            </label>
+
             <label class="field">
               <span>System Prompt (AI Instructions &amp; Tone)</span>
               <textarea name="system_prompt" rows="6" required></textarea>
@@ -467,12 +526,40 @@
             <button type="submit" class="btn btn-primary">Save Entry</button>
           </form>
 
-          <div class="card">
-            <div class="card-header">
-              <h3>Active Business Knowledge</h3>
-            </div>
-            <div id="kb-list" class="kb-list">
-              <div class="empty-state">No knowledge base entries yet. Add your products, prices, or FAQs.</div>
+          <div class="kb-right-col">
+            <form id="kb-import-form" class="card import-card">
+              <div class="card-header">
+                <h3>Bulk Import CSV / PDF Catalog</h3>
+                <button type="button" id="kb-template-btn" class="btn btn-secondary btn-sm">CSV Template</button>
+              </div>
+              <p class="muted small" style="margin-top: 0;">Upload a product price list (.csv) or brochure/catalog (.pdf, max 10 MB) to auto-populate your AI Knowledge Base.</p>
+              <div class="grid-2">
+                <label class="field">
+                  <span>Catalog File (.csv or .pdf)</span>
+                  <input type="file" id="kb-import-file" accept=".csv,.pdf" required />
+                </label>
+                <label class="field">
+                  <span>Default Category</span>
+                  <input type="text" id="kb-import-category" value="Catalog" placeholder="Catalog, Pricing" />
+                </label>
+              </div>
+              <div class="import-actions">
+                <label class="checkbox-row" style="margin-bottom: 0;">
+                  <input type="checkbox" id="kb-import-skip-dups" checked />
+                  <span>Skip duplicate titles</span>
+                </label>
+                <button type="submit" class="btn btn-primary btn-sm" id="kb-import-btn">Import Catalog</button>
+              </div>
+              <div id="kb-import-status" class="small muted hidden" style="margin-top: 8px;"></div>
+            </form>
+
+            <div class="card">
+              <div class="card-header">
+                <h3>Active Business Knowledge</h3>
+              </div>
+              <div id="kb-list" class="kb-list">
+                <div class="empty-state">No knowledge base entries yet. Add your products, prices, or FAQs.</div>
+              </div>
             </div>
           </div>
         </div>

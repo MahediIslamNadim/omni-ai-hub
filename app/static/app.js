@@ -170,6 +170,22 @@ async function loadSettings() {
       if (input) input.value = v ?? "";
     }
   }
+  syncBusinessDaysToUI(s.business_hours_days || "sat,sun,mon,tue,wed,thu");
+}
+
+function syncBusinessDaysToUI(daysCsv) {
+  const active = new Set(String(daysCsv || "").split(",").map((d) => d.trim().toLowerCase()).filter(Boolean));
+  document.querySelectorAll("#business-days-grid input[type='checkbox']").forEach((cb) => {
+    cb.checked = active.has(cb.value);
+  });
+}
+
+function collectBusinessDaysFromUI() {
+  const checked = [];
+  document.querySelectorAll("#business-days-grid input[type='checkbox']").forEach((cb) => {
+    if (cb.checked) checked.push(cb.value);
+  });
+  return checked.join(",");
 }
 
 async function loadStatsAndLogs() {
@@ -189,6 +205,12 @@ async function loadStatsAndLogs() {
   document.getElementById("fb-month-count").textContent = st.fb_month_sent;
   document.getElementById("failed-month-count").textContent = st.failed_month;
   document.getElementById("kb-active-count").textContent = st.kb_active;
+  const schedBanner = document.getElementById("schedule-status-banner");
+  if (schedBanner && st.schedule_status) {
+    const sc = st.schedule_status;
+    const stateBadge = sc.is_open ? "OPEN" : "CLOSED";
+    schedBanner.textContent = `Current Status: ${stateBadge} (${sc.local_time} ${sc.timezone}) — ${sc.reason}`;
+  }
 
   const logsEl = document.getElementById("logs-list");
   if (!logs.length) {
@@ -229,9 +251,11 @@ function collectForm(form) {
 document.getElementById("ai-settings-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   try {
+    const daysHidden = document.getElementById("business-hours-days-input");
+    if (daysHidden) daysHidden.value = collectBusinessDaysFromUI();
     await api("/api/settings", { method: "PUT", body: JSON.stringify(collectForm(e.target)) });
-    await loadSettings();
-    showToast("AI & Prompt settings saved.");
+    await Promise.all([loadSettings(), loadStatsAndLogs()]);
+    showToast("AI, Prompt & Schedule settings saved.");
   } catch (err) {
     showToast(err.message);
   }
@@ -444,6 +468,55 @@ document.getElementById("kb-form").addEventListener("submit", async (e) => {
   await loadKB();
   showToast("Knowledge Base saved.");
 });
+
+const kbTemplateBtn = document.getElementById("kb-template-btn");
+if (kbTemplateBtn) {
+  kbTemplateBtn.addEventListener("click", () => {
+    window.location.href = "/api/kb/template.csv";
+  });
+}
+
+const kbImportForm = document.getElementById("kb-import-form");
+if (kbImportForm) {
+  kbImportForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const fileInput = document.getElementById("kb-import-file");
+    const statusEl = document.getElementById("kb-import-status");
+    const btn = document.getElementById("kb-import-btn");
+    if (!fileInput.files || !fileInput.files.length) {
+      showToast("Please select a .csv or .pdf file first.");
+      return;
+    }
+    const fd = new FormData();
+    fd.append("file", fileInput.files[0]);
+    fd.append("category", document.getElementById("kb-import-category").value.trim() || "Catalog");
+    fd.append("skip_duplicates", document.getElementById("kb-import-skip-dups").checked ? "true" : "false");
+
+    btn.disabled = true;
+    btn.textContent = "Importing...";
+    try {
+      const res = await fetch("/api/kb/import", {
+        method: "POST",
+        credentials: "same-origin",
+        body: fd,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `Import failed (${res.status})`);
+      statusEl.textContent = `Imported ${data.imported} entries from ${data.filename} (${data.skipped} skipped).`;
+      statusEl.classList.remove("hidden");
+      fileInput.value = "";
+      await Promise.all([loadKB(), loadStatsAndLogs()]);
+      showToast(`Imported ${data.imported} Knowledge Base entries!`);
+    } catch (err) {
+      statusEl.textContent = err.message;
+      statusEl.classList.remove("hidden");
+      showToast(err.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Import Catalog";
+    }
+  });
+}
 
 /* --- Unified Inbox --- */
 async function loadContacts() {

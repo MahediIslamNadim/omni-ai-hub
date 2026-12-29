@@ -10,12 +10,12 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator
 
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect, status
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app import llm_client, meta_client, telegram_client
+from app import business_hours, kb_importer, llm_client, meta_client, telegram_client
 from app.config import COOKIE_SECURE, SESSION_TTL_SECONDS
 from app.database import Database
 from app.debouncer import MessageDebouncer
@@ -117,7 +117,7 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
         yield
         await debouncer.flush_all()
 
-    app = FastAPI(title="OmniAI Hub", version="1.7.0", lifespan=lifespan)
+    app = FastAPI(title="OmniAI Hub", version="1.8.0", lifespan=lifespan)
     app.state.db = db
     app.state.debouncer = debouncer
     app.state.realtime = realtime
@@ -250,7 +250,13 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
 
     @app.get("/api/stats")
     async def api_stats(_: dict = Depends(require_admin), repo: Database = Depends(get_db)) -> dict[str, Any]:
-        return repo.get_stats()
+        stats = repo.get_stats()
+        stats["schedule_status"] = business_hours.evaluate_business_hours(repo.get_all_settings(masked=False)).to_dict()
+        return stats
+
+    @app.get("/api/schedule/status")
+    async def api_schedule_status(_: dict = Depends(require_admin), repo: Database = Depends(get_db)) -> dict[str, Any]:
+        return business_hours.evaluate_business_hours(repo.get_all_settings(masked=False)).to_dict()
 
     @app.get("/api/settings")
     async def api_get_settings(_: dict = Depends(require_admin), repo: Database = Depends(get_db)) -> dict[str, str]:
@@ -354,6 +360,66 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
         if not repo.delete_kb(kb_id):
             raise HTTPException(status_code=404, detail="Knowledge base entry not found.")
         return {"deleted": True}
+
+    @app.get("/api/kb/template.csv")
+    async def api_kb_csv_template(_: dict = Depends(require_admin)) -> Response:
+        return Response(
+            content=kb_importer.build_sample_csv_template(),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="omni-ai-kb-template.csv"'},
+        )
+
+    @app.post("/api/kb/import")
+    async def api_import_kb_catalog(
+        file: UploadFile = File(...),
+        category: str = Form(default="Catalog"),
+        skip_duplicates: bool = Form(default=True),
+        _: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        filename = (file.filename or "").strip()
+        lower = filename.lower()
+        if not (lower.endswith(".csv") or lower.endswith(".pdf")):
+            raise HTTPException(status_code=400, detail="Only .csv and .pdf catalog files are supported.")
+
+        raw = await file.read(kb_importer.MAX_IMPORT_BYTES + 1)
+        if len(raw) > kb_importer.MAX_IMPORT_BYTES:
+            raise HTTPException(status_code=413, detail="File exceeds the 10 MB upload limit.")
+
+        try:
+            if lower.endswith(".csv"):
+                parsed = kb_importer.parse_csv_catalog(raw, default_category=category or "Catalog")
+            else:
+                parsed = kb_importer.parse_pdf_catalog(raw, filename=filename, default_category=category or "PDF Catalog")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+        result = repo.bulk_create_kb(
+            [
+                {
+                    "title": e.title,
+                    "category": e.category,
+                    "keywords": e.keywords,
+                    "content": e.content,
+                    "enabled": e.enabled,
+                }
+                for e in parsed
+            ],
+            skip_duplicates=skip_duplicates,
+        )
+        repo.add_webhook_log(
+            "kb",
+            "kb_import",
+            200,
+            f"Imported {result['imported']} KB entries from {filename} (skipped {result['skipped']})",
+        )
+        return {
+            "ok": True,
+            "filename": filename,
+            "total_parsed": len(parsed),
+            "imported": result["imported"],
+            "skipped": result["skipped"],
+        }
 
     @app.get("/api/contacts")
     async def api_list_contacts(

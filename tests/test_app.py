@@ -1366,3 +1366,220 @@ def test_websocket_broadcasts_handoff_and_lead_capture_events(tmp_path: Path) ->
         assert "lead_captured" in types
         assert "handoff_triggered" in types
         assert "message_sent" in types
+
+
+def _make_minimal_text_pdf(text: str) -> bytes:
+    """Build a valid single-page PDF 1.4 with selectable ASCII text for pypdf testing."""
+    safe = text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+    stream = f"BT /F1 12 Tf 72 720 Td ({safe}) Tj ET\n".encode("latin-1")
+    objs = [
+        b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+        b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n",
+        b"4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+        f"5 0 obj\n<< /Length {len(stream)} >>\nstream\n".encode("latin-1") + stream + b"endstream\nendobj\n",
+    ]
+    buf = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for obj in objs:
+        offsets.append(len(buf))
+        buf.extend(obj)
+    xref_pos = len(buf)
+    buf.extend(f"xref\n0 {len(objs) + 1}\n".encode("latin-1"))
+    buf.extend(b"0000000000 65535 f \n")
+    for off in offsets[1:]:
+        buf.extend(f"{off:010d} 00000 n \n".encode("latin-1"))
+    buf.extend(
+        f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("latin-1")
+    )
+    return bytes(buf)
+
+
+def test_kb_csv_and_pdf_catalog_import_and_deduplication(tmp_path: Path) -> None:
+    """Dashboard supports CSV template download, CSV & PDF catalog bulk import, duplicate skipping, and type guards."""
+    app = create_app(db_path=tmp_path / "kb_import.db")
+    client = TestClient(app)
+    client.post("/api/auth/setup", json={"username": "nadim", "password": "StrongPassword123!"})
+
+    tpl = client.get("/api/kb/template.csv")
+    assert tpl.status_code == 200
+    assert "text/csv" in tpl.headers["content-type"]
+    assert "Samsung A52 Original Display" in tpl.content.decode("utf-8-sig")
+
+    csv_bytes = (
+        "\ufefftitle,category,keywords,price,warranty,content\n"
+        "iPhone 13 Original Display,Pricing,iphone 13 display,7500 BDT,6 Months,অরিজিনাল ডিসপ্লে ১ ঘণ্টায় পরিবর্তন।\n"
+        "Charging Port Repair,Service,,800 BDT,1 Month,সব মডেলের চার্জিং পোর্ট রিপেয়ার করা হয়।\n"
+    ).encode("utf-8")
+
+    r1 = client.post(
+        "/api/kb/import",
+        files={"file": ("catalog.csv", csv_bytes, "text/csv")},
+        data={"category": "Shop Catalog", "skip_duplicates": "true"},
+    )
+    assert r1.status_code == 200
+    body1 = r1.json()
+    assert body1["ok"] is True
+    assert body1["imported"] == 2
+    assert body1["skipped"] == 0
+
+    # Re-uploading same CSV with skip_duplicates=true skips both
+    r_dup = client.post(
+        "/api/kb/import",
+        files={"file": ("catalog.csv", csv_bytes, "text/csv")},
+        data={"category": "Shop Catalog", "skip_duplicates": "true"},
+    )
+    assert r_dup.status_code == 200
+    assert r_dup.json()["imported"] == 0
+    assert r_dup.json()["skipped"] == 2
+
+    # Upload real text PDF catalog
+    pdf_bytes = _make_minimal_text_pdf("Samsung S23 Ultra OLED Display Replacement Price 14500 BDT Warranty 6 Months")
+    r_pdf = client.post(
+        "/api/kb/import",
+        files={"file": ("price_list.pdf", pdf_bytes, "application/pdf")},
+        data={"category": "PDF Catalog", "skip_duplicates": "true"},
+    )
+    assert r_pdf.status_code == 200
+    assert r_pdf.json()["imported"] == 1
+
+    # Unsupported file extension rejected
+    r_bad = client.post(
+        "/api/kb/import",
+        files={"file": ("notes.txt", b"plain text", "text/plain")},
+    )
+    assert r_bad.status_code == 400
+
+    kb_entries = client.get("/api/kb").json()
+    assert len(kb_entries) == 3
+    iphone_row = [k for k in kb_entries if k["title"] == "iPhone 13 Original Display"][0]
+    assert "7500 BDT" in iphone_row["content"]
+    assert "6 Months" in iphone_row["content"]
+    pdf_row = [k for k in kb_entries if k["title"].startswith("price_list")][0]
+    assert "14500 BDT" in pdf_row["content"]
+    assert pdf_row["keywords"] != ""
+
+
+def test_business_hours_evaluator_modes_timezones_and_overnight(tmp_path: Path) -> None:
+    """Business hours evaluator handles Asia/Dhaka open/closed, Friday off-day, overnight shifts, and all 3 AI modes."""
+    from datetime import datetime, timezone
+    from app.business_hours import evaluate_business_hours
+
+    base_settings = {
+        "business_hours_enabled": "true",
+        "business_hours_timezone": "Asia/Dhaka",
+        "business_hours_days": "sat,sun,mon,tue,wed,thu",
+        "business_hours_start": "09:00",
+        "business_hours_end": "21:00",
+        "business_hours_mode": "office_hours_ai",
+        "after_hours_message": "এখন অফিস বন্ধ, আগামীকাল যোগাযোগ করব।",
+    }
+
+    # Tuesday 14:00 Asia/Dhaka (08:00 UTC) -> OPEN
+    tue_open = datetime(2026, 12, 29, 8, 0, tzinfo=timezone.utc)
+    d_open = evaluate_business_hours(base_settings, now_utc=tue_open)
+    assert d_open.is_open is True
+    assert d_open.action == "run_ai"
+
+    # Tuesday 22:30 Asia/Dhaka (16:30 UTC) -> CLOSED -> send_away_message
+    tue_closed = datetime(2026, 12, 29, 16, 30, tzinfo=timezone.utc)
+    d_closed = evaluate_business_hours(base_settings, now_utc=tue_closed)
+    assert d_closed.is_open is False
+    assert d_closed.action == "send_away_message"
+    assert "অফিস বন্ধ" in d_closed.away_message
+
+    # Friday 12:00 Asia/Dhaka (06:00 UTC) -> CLOSED (Friday not in open days)
+    fri_noon = datetime(2027, 1, 1, 6, 0, tzinfo=timezone.utc)
+    d_fri = evaluate_business_hours(base_settings, now_utc=fri_noon)
+    assert d_fri.is_open is False
+
+    # after_hours_ai mode: OPEN pauses AI silently; CLOSED runs AI
+    after_mode = dict(base_settings, business_hours_mode="after_hours_ai")
+    assert evaluate_business_hours(after_mode, now_utc=tue_open).action == "pause_silent"
+    assert evaluate_business_hours(after_mode, now_utc=tue_closed).action == "run_ai"
+
+    # always_ai_with_notice mode: CLOSED runs AI with prompt_note
+    notice_mode = dict(base_settings, business_hours_mode="always_ai_with_notice")
+    d_notice = evaluate_business_hours(notice_mode, now_utc=tue_closed)
+    assert d_notice.action == "run_ai"
+    assert "IMPORTANT OFFICE HOURS NOTICE" in d_notice.prompt_note
+
+    # Overnight shift 22:00 -> 06:00: 01:00 Wed Asia/Dhaka (19:00 Tue UTC) belongs to Tue shift -> OPEN
+    overnight = dict(base_settings, business_hours_start="22:00", business_hours_end="06:00")
+    wed_1am_dhaka = datetime(2026, 12, 29, 19, 0, tzinfo=timezone.utc)
+    assert evaluate_business_hours(overnight, now_utc=wed_1am_dhaka).is_open is True
+
+    # API /api/schedule/status & /api/stats expose schedule_status
+    app = create_app(db_path=tmp_path / "sched_api.db")
+    client = TestClient(app)
+    client.post("/api/auth/setup", json={"username": "nadim", "password": "StrongPassword123!"})
+    st = client.get("/api/schedule/status")
+    assert st.status_code == 200
+    assert st.json()["timezone"] == "Asia/Dhaka"
+    stats = client.get("/api/stats").json()
+    assert "schedule_status" in stats
+
+
+def test_business_hours_pipeline_enforcement_and_away_reply(tmp_path: Path) -> None:
+    """dispatch_ai_reply enforces pause_silent, send_away_message, and prompt_note injection."""
+    from app.business_hours import ScheduleDecision
+
+    db = Database(db_path=tmp_path / "sched_pipe.db")
+    db.update_settings(
+        {
+            "whatsapp_phone_number_id": "111",
+            "whatsapp_access_token": "EAA_WA",
+            "business_hours_enabled": "true",
+        }
+    )
+    contact = db.upsert_contact("whatsapp", "8801711223344", "Tariq")
+
+    async def _run() -> None:
+        # 1) pause_silent -> skips LLM & Meta
+        silent_dec = ScheduleDecision(True, True, "after_hours_ai", "pause_silent", reason="Office is OPEN")
+        with (
+            patch("app.business_hours.evaluate_business_hours", return_value=silent_dec),
+            patch("app.llm_client.generate_ai_reply", new=AsyncMock()) as mock_llm,
+            patch("app.meta_client.send_whatsapp_text", new=AsyncMock()) as mock_wa,
+        ):
+            await dispatch_ai_reply(db, contact["id"], InboundMessage("whatsapp", "8801711223344", "Tariq", "w.s1", "হ্যালো"))
+            assert mock_llm.await_count == 0
+            assert mock_wa.await_count == 0
+        assert any(l["event_type"] == "schedule_paused" for l in db.list_webhook_logs(limit=5))
+
+        # 2) send_away_message -> sends away message without calling LLM
+        away_dec = ScheduleDecision(
+            True, False, "office_hours_ai", "send_away_message",
+            away_message="অফিস এখন বন্ধ, সকাল ৯টায় খুলবে।",
+            reason="Office is CLOSED",
+        )
+        with (
+            patch("app.business_hours.evaluate_business_hours", return_value=away_dec),
+            patch("app.llm_client.generate_ai_reply", new=AsyncMock()) as mock_llm2,
+            patch("app.meta_client.send_whatsapp_text", new=AsyncMock(return_value=["wamid.away.1"])) as mock_wa2,
+        ):
+            await dispatch_ai_reply(db, contact["id"], InboundMessage("whatsapp", "8801711223344", "Tariq", "w.s2", "দাম কত?"))
+            assert mock_llm2.await_count == 0
+            assert mock_wa2.await_count == 1
+            assert mock_wa2.await_args.kwargs["text"] == "অফিস এখন বন্ধ, সকাল ৯টায় খুলবে।"
+        assert any(l["event_type"] == "after_hours_away" for l in db.list_webhook_logs(limit=5))
+
+        # 3) always_ai_with_notice -> calls LLM with off-hours prompt_note appended
+        notice_dec = ScheduleDecision(
+            True, False, "always_ai_with_notice", "run_ai",
+            prompt_note="IMPORTANT OFFICE HOURS NOTICE: Shop is currently CLOSED.",
+            reason="Office is CLOSED",
+        )
+        fake_llm = LLMResult(reply_text="দাম ২,৫০০ টাকা। এখন দোকান বন্ধ, কাল সকাল ৯টায় যোগাযোগ করব।", tokens_used=60, latency_ms=100, matched_kb_titles=[])
+        with (
+            patch("app.business_hours.evaluate_business_hours", return_value=notice_dec),
+            patch("app.llm_client.generate_ai_reply", new=AsyncMock(return_value=fake_llm)) as mock_llm3,
+            patch("app.meta_client.send_whatsapp_text", new=AsyncMock(return_value=["wamid.notice.1"])) as mock_wa3,
+            patch("app.meta_client.mark_whatsapp_read", new=AsyncMock()),
+        ):
+            await dispatch_ai_reply(db, contact["id"], InboundMessage("whatsapp", "8801711223344", "Tariq", "w.s3", "দাম কত?"))
+            assert mock_llm3.await_count == 1
+            assert "IMPORTANT OFFICE HOURS NOTICE" in mock_llm3.await_args.kwargs["settings"]["system_prompt"]
+            assert mock_wa3.await_count == 1
+
+    asyncio.run(_run())

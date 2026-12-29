@@ -6,7 +6,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from app import handoff, lead_extractor, llm_client, meta_client, telegram_client
+from app import business_hours, handoff, lead_extractor, llm_client, meta_client, telegram_client
 from app.database import Database
 
 if TYPE_CHECKING:
@@ -464,6 +464,52 @@ async def dispatch_ai_reply(
         db.add_webhook_log(item.platform, "handoff", 200, f"Human takeover active for {contact['display_name']}")
         return
 
+    schedule = business_hours.evaluate_business_hours(settings)
+    if schedule.action == "pause_silent":
+        db.add_webhook_log(item.platform, "schedule_paused", 200, schedule.reason)
+        return
+    if schedule.action == "send_away_message" and schedule.away_message:
+        try:
+            if item.platform == "whatsapp":
+                sent_ids = await meta_client.send_whatsapp_text(
+                    phone_number_id=settings.get("whatsapp_phone_number_id", ""),
+                    access_token=settings.get("whatsapp_access_token", ""),
+                    recipient_phone=item.sender_id,
+                    text=schedule.away_message,
+                    reply_to_msg_id=item.external_msg_id or None,
+                )
+            else:
+                sent_ids = await meta_client.send_messenger_text(
+                    page_access_token=settings.get("messenger_page_token", ""),
+                    recipient_psid=item.sender_id,
+                    text=schedule.away_message,
+                )
+            away_msg = db.record_message(
+                contact_id=contact["id"],
+                platform=item.platform,
+                direction="outbound",
+                sender_type="ai",
+                external_msg_id=sent_ids[0] if sent_ids else None,
+                content=schedule.away_message,
+                status="sent",
+            )
+            if realtime is not None:
+                await realtime.broadcast("message_sent", {"contact_id": contact["id"], "message": away_msg})
+            db.add_webhook_log(item.platform, "after_hours_away", 200, f"Sent off-hours auto-reply to {contact['display_name']}")
+        except Exception as exc:
+            logger.exception("After-hours away reply failure for contact %s: %s", contact["id"], exc)
+            db.record_message(
+                contact_id=contact["id"],
+                platform=item.platform,
+                direction="outbound",
+                sender_type="ai",
+                content=schedule.away_message,
+                status="failed",
+                error_detail=str(exc),
+            )
+            db.add_webhook_log(item.platform, "delivery_error", 502, str(exc))
+        return
+
     if item.platform == "whatsapp" and settings.get("whatsapp_enforce_quota") == "true":
         quota = int(settings.get("whatsapp_monthly_quota") or "1000")
         used = db.get_monthly_whatsapp_outbound_count()
@@ -519,8 +565,13 @@ async def dispatch_ai_reply(
     provider_used = "primary"
 
     try:
+        llm_settings = settings
+        if schedule.prompt_note:
+            llm_settings = dict(settings)
+            base_prompt = (llm_settings.get("system_prompt") or "").strip()
+            llm_settings["system_prompt"] = f"{base_prompt}\n\n{schedule.prompt_note}".strip()
         llm_kwargs: dict[str, Any] = {
-            "settings": settings,
+            "settings": llm_settings,
             "kb_entries": kb_entries,
             "history": prior_history[-history_limit:],
             "user_message": item.text,

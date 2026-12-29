@@ -314,3 +314,18 @@ input:focus, textarea:focus, select:focus { outline: none; border-color: var(--p
   display: inline-block; width: 8px; height: 8px; border-radius: 50%;
   background: var(--amber); margin-right: 4px; vertical-align: middle;
 }
+
+/* CSV/PDF Import & Business Hours Scheduling */
+.kb-right-col { display: flex; flex-direction: column; gap: 16px; }
+.import-card { border-style: dashed; }
+.import-actions { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.days-grid { display: flex; flex-wrap: wrap; gap: 8px; }
+.day-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  background: var(--bg); border: 1px solid var(--border);
+  padding: 5px 10px; border-radius: 8px; font-size: 0.84rem; cursor: pointer;
+}
+.schedule-banner {
+  background: var(--bg); border: 1px solid var(--border);
+  border-radius: 8px; padding: 8px 12px; margin-bottom: 12px;
+}

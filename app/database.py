@@ -65,6 +65,13 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "messenger_page_token": "",
     "whatsapp_monthly_quota": "1000",
     "whatsapp_enforce_quota": "false",
+    "business_hours_enabled": "false",
+    "business_hours_timezone": "Asia/Dhaka",
+    "business_hours_days": "sat,sun,mon,tue,wed,thu",
+    "business_hours_start": "09:00",
+    "business_hours_end": "21:00",
+    "business_hours_mode": "office_hours_ai",
+    "after_hours_message": "ধন্যবাদ আপনার মেসেজের জন্য! আমাদের অফিস টাইম এখন শেষ। আগামী কর্মদিবসে আমাদের টিম আপনার সাথে যোগাযোগ করবে।",
 }
 
 VALID_LEAD_TYPES = {"order", "lead"}
@@ -348,6 +355,47 @@ class Database:
         with self.connect() as conn:
             cur = conn.execute("DELETE FROM knowledge_base WHERE id = ?", (kb_id,))
             return cur.rowcount > 0
+
+    def bulk_create_kb(
+        self,
+        entries: list[dict[str, Any]],
+        *,
+        skip_duplicates: bool = True,
+    ) -> dict[str, Any]:
+        """Insert multiple Knowledge Base entries in one transaction, optionally skipping duplicate titles."""
+        now = utc_now()
+        imported: list[dict[str, Any]] = []
+        skipped = 0
+        with self.connect() as conn:
+            existing_titles: set[str] = set()
+            if skip_duplicates:
+                rows = conn.execute("SELECT LOWER(TRIM(title)) AS t FROM knowledge_base").fetchall()
+                existing_titles = {r["t"] for r in rows if r["t"]}
+
+            for item in entries:
+                title = str(item.get("title") or "").strip()[:200]
+                content = str(item.get("content") or "").strip()[:8000]
+                if not title or not content:
+                    skipped += 1
+                    continue
+                low_title = title.lower()
+                if skip_duplicates and low_title in existing_titles:
+                    skipped += 1
+                    continue
+                category = (str(item.get("category") or "Catalog").strip() or "Catalog")[:80]
+                keywords = str(item.get("keywords") or "").strip()[:400]
+                enabled = 1 if item.get("enabled", True) else 0
+                cur = conn.execute(
+                    """
+                    INSERT INTO knowledge_base (title, category, keywords, content, enabled, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (title, category, keywords, content, enabled, now, now),
+                )
+                row = conn.execute("SELECT * FROM knowledge_base WHERE id = ?", (cur.lastrowid,)).fetchone()
+                imported.append(dict(row))
+                existing_titles.add(low_title)
+        return {"imported": len(imported), "skipped": skipped, "entries": imported}
 
     def upsert_contact(self, platform: str, external_id: str, display_name: str = "") -> dict[str, Any]:
         now = utc_now()
