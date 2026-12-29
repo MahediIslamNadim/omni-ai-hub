@@ -1,7 +1,5 @@
 # OmniAI Hub — Production WhatsApp & Facebook Messenger AI Control Panel
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-
 Self-hosted, Docker-free (`venv` + `systemd` + `Nginx`) production web application for Ubuntu VPS to manage AI auto-replies for **WhatsApp Business Cloud API** and **Facebook Page Messenger** from a single browser dashboard.
 
 ## Key Production Features
@@ -68,6 +66,10 @@ venv/bin/pytest -v
 - **Webhook DoS & Payload Size Guards**: Per-IP webhook rate limiting (`OMNI_WEBHOOK_RATE_LIMIT=180`/min) and request body size cap (`OMNI_MAX_WEBHOOK_BODY_BYTES=2097152`, 2 MB) returning `429` / `413` before JSON parsing.
 - **HTTP Security Headers & Audit Panel**: Automatic `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, `Content-Security-Policy`, `Cache-Control: no-store` on `/api/*`, optional `HSTS` when `OMNI_COOKIE_SECURE=true`, plus a live **Security & Session Hardening** panel in **Team & Backups** (`GET /api/security/status`).
 
-## License
+### Saved Quick Replies, Contact CRM Tags & SQLite WAL Tuning (v1.12.0)
+- **Saved Quick Replies (`/shortcut` Canned Responses)**: Reusable reply templates with `{name}` personalization, usage count sorting, live `/shortcut` filtering inside the Unified Inbox reply bar, and Admin-only CRUD (`GET/POST/PUT/DELETE /api/canned-replies`, `POST /api/canned-replies/{id}/use`).
+- **Contact CRM Tags**: Tag customers directly in the Unified Inbox (e.g., `vip, pending, repeat`) with case-insensitive deduplication, exact tag filtering (`GET /api/contacts?tag=...`), and tag search (`PATCH /api/contacts/{id}/tags`).
+- **SQLite WAL Performance Tuning**: Enabled `PRAGMA synchronous=NORMAL;` alongside WAL mode and added composite/ordering indexes (`idx_contacts_last_msg`, `idx_webhook_logs_event_id`) for faster inbox and audit log queries on low-cost VPS SSDs.
 
-Licensed under the MIT License — see [LICENSE](./LICENSE) for details.
+## License
+MIT License — see [LICENSE](LICENSE).

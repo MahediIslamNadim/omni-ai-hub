@@ -10,6 +10,7 @@ const state = {
   selectedContactId: null,
   selectedContact: null,
   kbItems: [],
+  cannedReplies: [],
   leads: [],
   commentRules: [],
   unreadContacts: new Set(),
@@ -144,6 +145,7 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
       state.unreadInboxCount = 0;
       updateNotificationBadges();
       loadContacts().catch(() => {});
+      loadCannedReplies().catch(() => {});
     }
     if (tab === "leads") {
       state.unreadLeadsCount = 0;
@@ -176,7 +178,7 @@ function applyRolePermissions() {
 }
 
 async function loadAllData() {
-  const tasks = [loadStatsAndLogs(), loadKB(), loadContacts(), loadLeads()];
+  const tasks = [loadStatsAndLogs(), loadKB(), loadContacts(), loadLeads(), loadCannedReplies()];
   if (state.role === "admin") {
     tasks.push(loadSettings(), loadCommentRules(), loadUsers(), loadBackups(), loadSecurityStatus());
   }
@@ -555,9 +557,12 @@ if (kbImportForm) {
 async function loadContacts() {
   const q = document.getElementById("contact-search").value.trim();
   const p = document.getElementById("contact-platform-filter").value;
+  const tagFilterEl = document.getElementById("contact-tag-filter");
+  const t = tagFilterEl ? tagFilterEl.value.trim() : "";
   const params = new URLSearchParams();
   if (q) params.set("search", q);
   if (p) params.set("platform", p);
+  if (t) params.set("tag", t);
   const contacts = await api(`/api/contacts?${params.toString()}`);
   const list = document.getElementById("contacts-list");
   if (!contacts.length) {
@@ -576,6 +581,7 @@ async function loadContacts() {
           </span>
         </div>
         <div class="contact-preview">${esc(c.last_message || "")}</div>
+        ${c.tags ? `<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px;">${c.tags.split(",").map((tg) => tg.trim()).filter(Boolean).map((tg) => `<span class="badge" style="font-size:10px;">#${esc(tg)}</span>`).join("")}</div>` : ""}
       </div>`
     )
     .join("");
@@ -583,6 +589,8 @@ async function loadContacts() {
 
 document.getElementById("contact-search").addEventListener("input", () => loadContacts());
 document.getElementById("contact-platform-filter").addEventListener("change", () => loadContacts());
+const contactTagFilterEl = document.getElementById("contact-tag-filter");
+if (contactTagFilterEl) contactTagFilterEl.addEventListener("input", () => loadContacts());
 
 window.selectContact = async (contactId) => {
   state.selectedContactId = contactId;
@@ -601,6 +609,8 @@ async function loadThread(contactId) {
 
   document.getElementById("thread-name").textContent = data.contact.display_name || data.contact.external_id;
   document.getElementById("thread-meta").textContent = `${data.contact.platform.toUpperCase()} • ID: ${data.contact.external_id}`;
+  const tagsInput = document.getElementById("contact-tags-input");
+  if (tagsInput) tagsInput.value = data.contact.tags || "";
   const btn = document.getElementById("thread-handoff-btn");
   btn.textContent = data.contact.ai_paused ? "Resume AI Auto-Reply" : "Pause AI (Take Over)";
   btn.className = data.contact.ai_paused ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm";
@@ -802,7 +812,7 @@ function appendMessageToOpenThread(msg) {
   const div = document.createElement("div");
   div.className = `msg-bubble ${cls}`;
   div.setAttribute("data-msg-id", String(msg.id));
-  div.innerHTML = `<div>${esc(msg.content)}</div><div class="msg-meta">${label} &middot; ${esc(msg.created_at)}${err}</div>`;
+  div.innerHTML = `<div>${esc(msg.content)}</div><div class="msg-meta">${label} &middot; ${esc(m.created_at)}${err}</div>`;
   msgBox.appendChild(div);
   msgBox.scrollTop = msgBox.scrollHeight;
 }
@@ -1179,4 +1189,128 @@ async function loadSecurityStatus() {
 const refreshSecurityBtn = document.getElementById("refresh-security-btn");
 if (refreshSecurityBtn) {
   refreshSecurityBtn.addEventListener("click", () => loadSecurityStatus());
+}
+
+
+/* --- Contact CRM Tags & Saved Quick Replies (/shortcut) --- */
+const saveContactTagsBtn = document.getElementById("save-contact-tags-btn");
+if (saveContactTagsBtn) {
+  saveContactTagsBtn.addEventListener("click", async () => {
+    if (!state.selectedContactId) return;
+    const raw = (document.getElementById("contact-tags-input")?.value || "").trim();
+    try {
+      const updated = await api(`/api/contacts/${state.selectedContactId}/tags`, {
+        method: "PATCH",
+        body: JSON.stringify({ tags: raw }),
+      });
+      state.selectedContact = updated;
+      document.getElementById("contact-tags-input").value = updated.tags || "";
+      await loadContacts();
+      showToast("Contact tags updated.");
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+}
+
+async function loadCannedReplies(search = "") {
+  try {
+    const qs = search ? `?search=${encodeURIComponent(search)}` : "";
+    state.cannedReplies = await api(`/api/canned-replies${qs}`);
+    renderCannedReplyChips();
+  } catch (err) {
+    // non-fatal during initial boot
+  }
+}
+
+function renderCannedReplyChips(filterPrefix = "") {
+  const container = document.getElementById("quick-replies-chips");
+  if (!container) return;
+  const norm = filterPrefix.toLowerCase().replace(/^\/+/, "");
+  const items = state.cannedReplies.filter((r) => {
+    if (!norm) return true;
+    return r.shortcut.toLowerCase().includes(norm) || r.title.toLowerCase().includes(norm);
+  });
+  if (!items.length) {
+    container.innerHTML = `<span class="muted small">${norm ? "No matching quick replies." : "No saved quick replies yet."}</span>`;
+    return;
+  }
+  const isAdmin = state.role === "admin";
+  container.innerHTML = items
+    .map(
+      (r) => `<span style="display:inline-flex;align-items:center;gap:2px;">
+        <button type="button" class="btn btn-secondary btn-sm" style="padding:3px 8px;font-size:11px;" title="${esc(r.content)}" onclick="useCannedReply(${r.id})">/${esc(r.shortcut)} · ${esc(r.title)}</button>
+        ${isAdmin ? `<button type="button" class="btn btn-secondary btn-sm" style="padding:3px 5px;font-size:11px;opacity:.75;" title="Delete" onclick="deleteCannedReply(${r.id})">&times;</button>` : ""}
+      </span>`
+    )
+    .join("");
+}
+
+window.useCannedReply = async (replyId) => {
+  const item = state.cannedReplies.find((r) => r.id === replyId);
+  if (!item) return;
+  const name = (state.selectedContact && state.selectedContact.display_name) || "Customer";
+  const text = item.content.replace(/\{name\}/gi, name);
+  const input = document.getElementById("manual-reply-input");
+  if (input) {
+    input.value = text;
+    input.focus();
+  }
+  try {
+    await api(`/api/canned-replies/${replyId}/use`, { method: "POST" });
+    await loadCannedReplies();
+  } catch (_) {}
+};
+
+window.deleteCannedReply = async (replyId) => {
+  if (!confirm("Delete this saved quick reply?")) return;
+  try {
+    await api(`/api/canned-replies/${replyId}`, { method: "DELETE" });
+    await loadCannedReplies();
+    showToast("Quick reply deleted.");
+  } catch (err) {
+    showToast(err.message);
+  }
+};
+
+const manualReplyInputEl = document.getElementById("manual-reply-input");
+if (manualReplyInputEl) {
+  manualReplyInputEl.addEventListener("input", () => {
+    const val = manualReplyInputEl.value.trim();
+    if (val.startsWith("/")) {
+      renderCannedReplyChips(val);
+    } else {
+      renderCannedReplyChips("");
+    }
+  });
+}
+
+const toggleCannedMgrBtn = document.getElementById("toggle-canned-mgr-btn");
+if (toggleCannedMgrBtn) {
+  toggleCannedMgrBtn.addEventListener("click", () => {
+    const form = document.getElementById("canned-reply-form");
+    if (form) form.classList.toggle("hidden");
+  });
+}
+
+const cannedReplyForm = document.getElementById("canned-reply-form");
+if (cannedReplyForm) {
+  cannedReplyForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const shortcut = document.getElementById("canned-shortcut").value.trim();
+    const title = document.getElementById("canned-title").value.trim();
+    const content = document.getElementById("canned-content").value.trim();
+    try {
+      await api("/api/canned-replies", {
+        method: "POST",
+        body: JSON.stringify({ shortcut, title, content }),
+      });
+      cannedReplyForm.reset();
+      cannedReplyForm.classList.add("hidden");
+      await loadCannedReplies();
+      showToast("Quick reply saved.");
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
 }
