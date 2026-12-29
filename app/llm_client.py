@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import logging
 import re
 import time
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -95,11 +97,149 @@ def build_system_prompt(
     return "\n\n".join(s for s in sections if s)
 
 
+LLM_PROVIDER_PRESETS: list[dict[str, Any]] = [
+    {
+        "id": "gemini",
+        "name": "Google Gemini (AI Studio)",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "models": {
+            "primary": "gemini-2.5-flash",
+            "fallback": "gemini-2.5-flash",
+            "vision": "gemini-2.5-flash",
+            "video": "gemini-2.5-flash",
+            "audio_direct": "gemini-2.5-flash",
+        },
+        "note": "Use your Google AI Studio API key. Supports text, vision, audio, and video via OpenAI-compatible /v1beta/openai.",
+    },
+    {
+        "id": "groq",
+        "name": "Groq Cloud",
+        "base_url": "https://api.groq.com/openai/v1",
+        "models": {
+            "primary": "llama-3.3-70b-versatile",
+            "fallback": "llama-3.3-70b-versatile",
+            "vision": "meta-llama/llama-4-scout-17b-16e-instruct",
+            "audio_stt": "whisper-large-v3-turbo",
+        },
+        "note": "Ultra-fast text LLM and Whisper voice-note transcription.",
+    },
+    {
+        "id": "openrouter",
+        "name": "OpenRouter",
+        "base_url": "https://openrouter.ai/api/v1",
+        "models": {
+            "primary": "google/gemini-2.0-flash-exp:free",
+            "fallback": "google/gemini-2.0-flash-exp:free",
+            "vision": "google/gemini-2.0-flash-exp:free",
+        },
+        "note": "Unified gateway to free and paid models via a single API key.",
+    },
+    {
+        "id": "deepseek",
+        "name": "DeepSeek",
+        "base_url": "https://api.deepseek.com/v1",
+        "models": {
+            "primary": "deepseek-chat",
+            "fallback": "deepseek-chat",
+        },
+        "note": "Cost-effective OpenAI-compatible text chat model.",
+    },
+    {
+        "id": "openai",
+        "name": "OpenAI",
+        "base_url": "https://api.openai.com/v1",
+        "models": {
+            "primary": "gpt-4o-mini",
+            "fallback": "gpt-4o-mini",
+            "vision": "gpt-4o-mini",
+            "audio_stt": "whisper-1",
+        },
+        "note": "Official OpenAI Chat Completions and Whisper endpoints.",
+    },
+    {
+        "id": "custom",
+        "name": "Custom / FreeLLMAPI",
+        "base_url": "http://127.0.0.1:8000/v1",
+        "models": {
+            "primary": "default",
+            "fallback": "default",
+        },
+        "note": "Self-hosted or third-party OpenAI-compatible proxy endpoint.",
+    },
+]
+
+_HTML_TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _sanitize_http_error(status_code: int, body: str, endpoint: str) -> str:
+    """Turn raw HTML or noisy JSON upstream errors into concise, actionable diagnostics."""
+    raw = (body or "").strip()
+    lower = raw.lower()
+    if lower.startswith("<!doctype") or "<html" in lower[:200] or "<title>" in lower[:400]:
+        title_match = _HTML_TITLE_RE.search(raw)
+        title = re.sub(r"\s+", " ", title_match.group(1)).strip() if title_match else ""
+        if not title:
+            stripped = re.sub(r"\s+", " ", _HTML_TAG_RE.sub(" ", raw)).strip()
+            title = stripped[:120] or "HTML error page"
+        hint = (
+            " — verify the Base URL points to an OpenAI-compatible endpoint "
+            "(for Google Gemini use https://generativelanguage.googleapis.com/v1beta/openai)."
+            if status_code == 404
+            else ""
+        )
+        return f"HTTP {status_code} ({title}) from {endpoint}{hint}"
+
+    if raw.startswith("{"):
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                err = parsed.get("error")
+                if isinstance(err, dict) and err.get("message"):
+                    return f"HTTP {status_code}: {str(err['message']).strip()[:200]}"
+                if isinstance(err, str) and err.strip():
+                    return f"HTTP {status_code}: {err.strip()[:200]}"
+                for key in ("detail", "message"):
+                    if parsed.get(key):
+                        return f"HTTP {status_code}: {str(parsed[key]).strip()[:200]}"
+        except ValueError:
+            pass
+
+    compact = re.sub(r"\s+", " ", raw)
+    return f"HTTP {status_code}: {compact[:200]}" if compact else f"HTTP {status_code} from {endpoint}"
+
+
 def _normalize_endpoint(base_url: str) -> str:
     cleaned = base_url.strip().rstrip("/")
     if not cleaned:
         return ""
-    return cleaned if cleaned.endswith("/chat/completions") else f"{cleaned}/chat/completions"
+    if cleaned.endswith("/chat/completions"):
+        return cleaned
+
+    parsed = urlparse(cleaned)
+    host = (parsed.hostname or "").lower()
+    path = (parsed.path or "").rstrip("/")
+
+    # Auto-fix common provider base URL mistakes (e.g. Gemini native /v1beta without /openai)
+    if host == "generativelanguage.googleapis.com":
+        if "/openai" not in path:
+            return f"{parsed.scheme or 'https'}://{parsed.netloc}/v1beta/openai/chat/completions"
+        return f"{cleaned}/chat/completions"
+
+    if host == "api.groq.com":
+        if path in {"", "/openai", "/v1"}:
+            return f"{parsed.scheme or 'https'}://{parsed.netloc}/openai/v1/chat/completions"
+    elif host == "api.openai.com":
+        if path == "":
+            return f"{parsed.scheme or 'https'}://{parsed.netloc}/v1/chat/completions"
+    elif host == "openrouter.ai":
+        if path in {"", "/api"}:
+            return f"{parsed.scheme or 'https'}://{parsed.netloc}/api/v1/chat/completions"
+    elif host == "api.deepseek.com":
+        if path == "":
+            return f"{parsed.scheme or 'https'}://{parsed.netloc}/v1/chat/completions"
+
+    return f"{cleaned}/chat/completions"
 
 
 def _normalize_transcription_endpoint(base_url: str) -> str:
@@ -229,7 +369,7 @@ async def transcribe_audio_whisper(
                     continue
                 raise last_error
             if resp.status_code >= 400:
-                raise RuntimeError(f"STT HTTP {resp.status_code}: {resp.text[:200]}")
+                raise RuntimeError(f"STT {_sanitize_http_error(resp.status_code, resp.text, endpoint)}")
 
             try:
                 data = resp.json()
@@ -289,7 +429,7 @@ async def _call_openai_compatible(
                     continue
                 raise last_error
             if resp.status_code >= 400:
-                raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:200]}")
+                raise RuntimeError(_sanitize_http_error(resp.status_code, resp.text, endpoint))
 
             data = resp.json()
             choice = (data.get("choices") or [{}])[0]
@@ -528,3 +668,149 @@ async def generate_ai_reply(
     finally:
         if owns_client:
             await client.aclose()
+
+
+async def check_llm_target_health(
+    *,
+    client: httpx.AsyncClient,
+    target_id: str,
+    label: str,
+    base_url: str,
+    model: str,
+    api_key: str,
+    enabled: bool = True,
+    timeout_seconds: float = 10.0,
+) -> dict[str, Any]:
+    """Run a lightweight single-attempt ping against one configured OpenAI-compatible LLM target."""
+    clean_url = (base_url or "").strip()
+    resolved = _normalize_endpoint(clean_url)
+    base_result: dict[str, Any] = {
+        "id": target_id,
+        "label": label,
+        "configured": bool(clean_url),
+        "enabled": enabled,
+        "model": model,
+        "base_url": clean_url,
+        "resolved_endpoint": resolved,
+        "status": "unconfigured",
+        "latency_ms": 0,
+        "tokens_used": 0,
+        "error": "",
+    }
+    if not clean_url:
+        return base_result
+
+    started = time.perf_counter()
+    try:
+        _, tokens = await _call_openai_compatible(
+            client=client,
+            base_url=clean_url,
+            model=model,
+            api_key=api_key,
+            messages=[{"role": "user", "content": "Reply with OK."}],
+            temperature=0.0,
+            max_tokens=16,
+            timeout_seconds=min(max(3.0, timeout_seconds), 12.0),
+            max_attempts=1,
+            retry_base_delay=0.1,
+        )
+        base_result["status"] = "ok"
+        base_result["latency_ms"] = int((time.perf_counter() - started) * 1000)
+        base_result["tokens_used"] = tokens
+    except Exception as exc:
+        base_result["status"] = "error"
+        base_result["latency_ms"] = int((time.perf_counter() - started) * 1000)
+        base_result["error"] = str(exc)[:280]
+    return base_result
+
+
+async def check_all_llm_targets_health(
+    settings: dict[str, str],
+    targets: list[str] | None = None,
+    http_client: httpx.AsyncClient | None = None,
+) -> dict[str, Any]:
+    """Run parallel health checks across all configured LLM slots and return structured diagnostics."""
+    timeout_seconds = _parse_timeout_seconds(settings.get("llm_timeout_seconds"))
+    default_model = (settings.get("llm_model") or "").strip() or "gemini-2.5-flash"
+    fallback_enabled = settings.get("llm_fallback_enabled") == "true"
+    audio_mode = (settings.get("llm_audio_mode") or "stt_to_text").strip().lower()
+
+    specs: list[dict[str, Any]] = [
+        {
+            "target_id": "primary",
+            "label": "Primary (Text Model)",
+            "base_url": (settings.get("llm_base_url") or "").strip(),
+            "model": default_model,
+            "api_key": settings.get("llm_api_key") or "",
+            "enabled": True,
+        },
+        {
+            "target_id": "fallback",
+            "label": "Fallback Model",
+            "base_url": (settings.get("llm_fallback_base_url") or "").strip(),
+            "model": (settings.get("llm_fallback_model") or "").strip() or default_model,
+            "api_key": settings.get("llm_fallback_api_key") or "",
+            "enabled": fallback_enabled,
+        },
+        {
+            "target_id": "vision",
+            "label": "Vision / Image Model",
+            "base_url": (settings.get("llm_vision_base_url") or "").strip(),
+            "model": (settings.get("llm_vision_model") or "").strip() or default_model,
+            "api_key": settings.get("llm_vision_api_key") or "",
+            "enabled": settings.get("smart_routing_enabled") == "true",
+        },
+        {
+            "target_id": "video",
+            "label": "Video Model",
+            "base_url": (settings.get("llm_video_base_url") or "").strip(),
+            "model": (settings.get("llm_video_model") or "").strip() or default_model,
+            "api_key": settings.get("llm_video_api_key") or "",
+            "enabled": settings.get("smart_routing_enabled") == "true",
+        },
+    ]
+    if audio_mode == "direct_audio":
+        specs.append(
+            {
+                "target_id": "audio_direct",
+                "label": "Audio Direct Model",
+                "base_url": (settings.get("llm_audio_base_url") or "").strip(),
+                "model": (settings.get("llm_audio_model") or "").strip() or default_model,
+                "api_key": settings.get("llm_audio_api_key") or "",
+                "enabled": settings.get("smart_routing_enabled") == "true",
+            }
+        )
+
+    if targets:
+        wanted = {t.strip().lower() for t in targets if t and t.strip()}
+        specs = [spec for spec in specs if spec["target_id"] in wanted]
+
+    owns_client = http_client is None
+    client = http_client or httpx.AsyncClient(timeout=min(timeout_seconds, 12.0))
+    try:
+        results = await asyncio.gather(
+            *[
+                check_llm_target_health(
+                    client=client,
+                    timeout_seconds=timeout_seconds,
+                    **spec,
+                )
+                for spec in specs
+            ]
+        )
+    finally:
+        if owns_client:
+            await client.aclose()
+
+    configured_count = sum(1 for r in results if r["configured"])
+    healthy_count = sum(1 for r in results if r["status"] == "ok")
+    failed_count = sum(1 for r in results if r["status"] == "error")
+    return {
+        "results": list(results),
+        "summary": {
+            "total": len(results),
+            "configured": configured_count,
+            "healthy": healthy_count,
+            "failed": failed_count,
+        },
+    }

@@ -3,6 +3,7 @@
 Self-hosted, Docker-free (`venv` + `systemd` + `Nginx`) production web application for Ubuntu VPS to manage AI auto-replies for **WhatsApp Business Cloud API** and **Facebook Page Messenger** from a single browser dashboard.
 
 ## Key Production Features
+- **Quick LLM Provider Presets, Auto-URL Normalization & Parallel Health Check (v1.16.0):** One-click provider presets (Google Gemini AI Studio, Groq, OpenRouter, DeepSeek, OpenAI, Custom/FreeLLMAPI) in Automation & Models, automatic endpoint normalization (fixing common Gemini `/v1beta` vs `/v1beta/openai` 404 mistakes), clean HTML/JSON error diagnostics, and a 1-click **Check All Models** parallel health check in **Model Test Chat** (`/api/llm/presets`, `/api/llm/health-check`).
 - **Zero-SSH Configuration:** Manage System Prompt, Knowledge Base, LLM endpoints (`freellmapi`, Gemini OpenAI-compatible API, OpenAI, Groq), and Meta tokens directly in the Web UI.
 - **Facebook Post Comment-to-DM Automation:** Handles Meta Page `feed` comment webhooks with a Web UI **Comment-to-DM** keyword rule manager (post-specific or all-posts rules, `{name}` templates, duplicate protection), automatically posting a public comment reply and sending a private Messenger DM.
 - **Auto Human Handoff & Telegram Alerts:** Automatically detects angry complaints, refund/damage disputes, human-agent requests, or custom keywords in Bengali, Banglish, and English—immediately pauses AI for that customer, sends a polite acknowledgment, and pushes an instant **Telegram Bot** alert (also alerts on every newly captured order).
