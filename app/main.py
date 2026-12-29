@@ -124,6 +124,17 @@ class BackupCreatePayload(BaseModel):
     compress: bool = True
 
 
+class CannedReplyPayload(BaseModel):
+    shortcut: str = Field(..., min_length=1, max_length=40)
+    title: str = Field(..., min_length=2, max_length=120)
+    category: str = Field(default="General", max_length=60)
+    content: str = Field(..., min_length=1, max_length=2000)
+
+
+class ContactTagsPayload(BaseModel):
+    tags: str = Field(default="", max_length=320)
+
+
 def _csv_safe(value: Any) -> str:
     """Prevent spreadsheet formula injection when exporting CSV cells."""
     text = str(value or "")
@@ -153,7 +164,7 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
     )
     webhook_limiter = SlidingWindowRateLimiter()
 
-    app = FastAPI(title="OmniAI Hub", version="1.11.0", lifespan=lifespan)
+    app = FastAPI(title="OmniAI Hub", version="1.12.0", lifespan=lifespan)
     app.state.db = db
     app.state.debouncer = debouncer
     app.state.realtime = realtime
@@ -619,10 +630,95 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
     async def api_list_contacts(
         platform: str | None = Query(default=None),
         search: str | None = Query(default=None),
+        tag: str | None = Query(default=None),
         _: dict = Depends(require_user),
         repo: Database = Depends(get_db),
     ) -> list[dict[str, Any]]:
-        return repo.list_contacts(platform=platform, search=search)
+        return repo.list_contacts(platform=platform, search=search, tag=tag)
+
+    @app.patch("/api/contacts/{contact_id}/tags")
+    async def api_update_contact_tags(
+        contact_id: int,
+        body: ContactTagsPayload,
+        _: dict = Depends(require_user),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        updated = repo.update_contact_tags(contact_id, body.tags)
+        if not updated:
+            raise HTTPException(status_code=404, detail="Contact not found.")
+        return updated
+
+    # --- Saved Quick Replies (Canned Responses) ---
+
+    @app.get("/api/canned-replies")
+    async def api_list_canned_replies(
+        search: str | None = Query(default=None),
+        _: dict = Depends(require_user),
+        repo: Database = Depends(get_db),
+    ) -> list[dict[str, Any]]:
+        return repo.list_canned_replies(search=search)
+
+    @app.post("/api/canned-replies", status_code=201)
+    async def api_create_canned_reply(
+        body: CannedReplyPayload,
+        _: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        try:
+            return repo.create_canned_reply(
+                shortcut=body.shortcut,
+                title=body.title,
+                category=body.category,
+                content=body.content,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except sqlite3.IntegrityError:
+            raise HTTPException(status_code=409, detail="Shortcut already exists.")
+
+    @app.put("/api/canned-replies/{reply_id}")
+    async def api_update_canned_reply(
+        reply_id: int,
+        body: CannedReplyPayload,
+        _: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        try:
+            updated = repo.update_canned_reply(
+                reply_id,
+                shortcut=body.shortcut,
+                title=body.title,
+                category=body.category,
+                content=body.content,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except sqlite3.IntegrityError:
+            raise HTTPException(status_code=409, detail="Shortcut already exists.")
+        if not updated:
+            raise HTTPException(status_code=404, detail="Quick reply not found.")
+        return updated
+
+    @app.delete("/api/canned-replies/{reply_id}")
+    async def api_delete_canned_reply(
+        reply_id: int,
+        _: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, bool]:
+        if not repo.delete_canned_reply(reply_id):
+            raise HTTPException(status_code=404, detail="Quick reply not found.")
+        return {"deleted": True}
+
+    @app.post("/api/canned-replies/{reply_id}/use")
+    async def api_use_canned_reply(
+        reply_id: int,
+        _: dict = Depends(require_user),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        updated = repo.increment_canned_reply_usage(reply_id)
+        if not updated:
+            raise HTTPException(status_code=404, detail="Quick reply not found.")
+        return updated
 
     @app.get("/api/contacts/{contact_id}/messages")
     async def api_contact_messages(
