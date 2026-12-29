@@ -319,6 +319,7 @@
             <input type="text" id="leads-search" placeholder="Search name, phone, product, or address..." />
             <select id="leads-type-filter">
               <option value="">All Types</option>
+              <option value="appointment">Appointments / Serials</option>
               <option value="order">Orders</option>
               <option value="lead">Leads</option>
             </select>
@@ -410,7 +411,10 @@
           <form id="ai-settings-form" class="card">
             <div class="card-header">
               <h3>Model &amp; Reply Configuration</h3>
-              <button type="submit" class="btn btn-primary btn-sm">Save AI Settings</button>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <button type="button" id="load-clinic-preset-btn" class="btn btn-secondary btn-sm" title="Load starter Bengali prompt, KB &amp; Comment-to-DM rule for Katkhal Device Cosmetic Circumcision Center">Load Clinic Setup</button>
+                <button type="submit" class="btn btn-primary btn-sm">Save AI Settings</button>
+              </div>
             </div>
             <label class="field">
               <span>Business Name</span>
@@ -437,7 +441,7 @@
             <div class="grid-2">
               <label class="field">
                 <span>Primary Model Name</span>
-                <input type="text" name="llm_model" placeholder="gemini-2.5-flash" required />
+                <input type="text" name="llm_model" placeholder="gemini-3.5-flash-lite" required />
               </label>
               <label class="field">
                 <span>Primary LLM API Key (Encrypted at rest)</span>
@@ -524,7 +528,7 @@
               </label>
               <label class="field">
                 <span>Vision Model</span>
-                <input type="text" name="llm_vision_model" placeholder="gemini-2.5-flash" />
+                <input type="text" name="llm_vision_model" placeholder="gemini-3.5-flash-lite" />
               </label>
               <label class="field">
                 <span>Vision API Key (Encrypted)</span>
@@ -561,7 +565,7 @@
               </label>
               <label class="field">
                 <span>Video Model</span>
-                <input type="text" name="llm_video_model" placeholder="gemini-2.5-flash" />
+                <input type="text" name="llm_video_model" placeholder="gemini-3.5-flash-lite" />
               </label>
               <label class="field">
                 <span>Video API Key (Encrypted)</span>
@@ -590,7 +594,7 @@
             <div class="grid-2">
               <label class="field">
                 <span>Fallback Model Name</span>
-                <input type="text" name="llm_fallback_model" placeholder="gemini-2.5-flash" />
+                <input type="text" name="llm_fallback_model" placeholder="gemini-3.5-flash-lite" />
               </label>
               <label class="field">
                 <span>Fallback LLM API Key (Encrypted at rest)</span>
