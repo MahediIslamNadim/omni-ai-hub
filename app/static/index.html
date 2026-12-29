@@ -341,9 +341,9 @@
             </div>
             <div class="grid-2">
               <label class="field" title="Download WhatsApp & Messenger images and voice notes for multimodal AI understanding">
-                <span>Image &amp; Voice Note (Multimodal)</span>
+                <span>Image, Voice Note &amp; Video (Multimodal)</span>
                 <select name="multimodal_enabled">
-                  <option value="true">Enabled (Images + Voice Notes)</option>
+                  <option value="true">Enabled (Images + Voice Notes + Video)</option>
                   <option value="false">Disabled (Text Only)</option>
                 </select>
               </label>
@@ -376,6 +376,73 @@
               <span>Auto-Handoff Acknowledgment Message (Sent when AI pauses for human takeover)</span>
               <textarea name="handoff_ack_message" rows="2"></textarea>
             </label>
+
+            <h4 class="section-sub">Smart Model Routing (Quota Saver: Text vs Vision / Audio / Video)</h4>
+            <p class="muted small" style="margin: 0 0 10px;">Keep your fast Primary Text Model for text replies and route Photos, Voice Notes (Whisper STT &rarr; Text Model), and Videos to dedicated models.</p>
+            <div class="grid-2">
+              <label class="field">
+                <span>Smart Model Routing</span>
+                <select name="smart_routing_enabled">
+                  <option value="false">Disabled (Use Primary Model for Everything)</option>
+                  <option value="true">Enabled (Route by Text / Photo / Voice / Video)</option>
+                </select>
+              </label>
+              <label class="field" title="Maximum video clip size to download from Meta Media API">
+                <span>Max Video Size (MB, 1-20)</span>
+                <input type="number" min="1" max="20" step="1" name="multimodal_video_max_mb" />
+              </label>
+            </div>
+            <div class="grid-3">
+              <label class="field">
+                <span>Vision Base URL (Photos)</span>
+                <input type="url" name="llm_vision_base_url" placeholder="https://generativelanguage.googleapis.com/v1beta/openai/" />
+              </label>
+              <label class="field">
+                <span>Vision Model</span>
+                <input type="text" name="llm_vision_model" placeholder="gemini-2.5-flash" />
+              </label>
+              <label class="field">
+                <span>Vision API Key (Encrypted)</span>
+                <input type="password" name="llm_vision_api_key" placeholder="Leave masked to keep existing" />
+              </label>
+            </div>
+            <div class="grid-2">
+              <label class="field" title="Whisper STT transcribes voice to text and uses your fast Text Model to save multimodal quota">
+                <span>Voice Note Handling Mode</span>
+                <select name="llm_audio_mode">
+                  <option value="stt_to_text">Whisper STT &rarr; Text Model (Saves Quota)</option>
+                  <option value="direct_audio">Direct Multimodal Audio LLM</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Audio / Whisper Model</span>
+                <input type="text" name="llm_audio_model" placeholder="whisper-large-v3-turbo" />
+              </label>
+            </div>
+            <div class="grid-2">
+              <label class="field">
+                <span>Audio / Whisper Base URL (Groq / OpenAI / Gemini)</span>
+                <input type="url" name="llm_audio_base_url" placeholder="https://api.groq.com/openai/v1" />
+              </label>
+              <label class="field">
+                <span>Audio / Whisper API Key (Encrypted)</span>
+                <input type="password" name="llm_audio_api_key" placeholder="Leave masked to keep existing" />
+              </label>
+            </div>
+            <div class="grid-3">
+              <label class="field">
+                <span>Video Base URL (Short Clips)</span>
+                <input type="url" name="llm_video_base_url" placeholder="https://generativelanguage.googleapis.com/v1beta/openai/" />
+              </label>
+              <label class="field">
+                <span>Video Model</span>
+                <input type="text" name="llm_video_model" placeholder="gemini-2.5-flash" />
+              </label>
+              <label class="field">
+                <span>Video API Key (Encrypted)</span>
+                <input type="password" name="llm_video_api_key" placeholder="Leave masked to keep existing" />
+              </label>
+            </div>
 
             <h4 class="section-sub">Secondary / Fallback LLM (Auto-Failover)</h4>
             <div class="grid-2">
