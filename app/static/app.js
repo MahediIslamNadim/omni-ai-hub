@@ -26,11 +26,11 @@ const state = {
 };
 
 const TAB_META = {
-  overview: ["Overview", "Real-time control over WhatsApp Business & Facebook Messenger AI"],
+  overview: ["Overview", "WhatsApp Business and Facebook Messenger inbox, replies, and activity"],
   inbox: ["Unified Inbox", "Monitor live conversations, pause AI, and reply manually"],
   leads: ["Orders & Leads", "Auto-captured customer orders, phone numbers, addresses, and CSV export"],
   comments: ["Facebook Comment-to-DM", "Auto-reply to Facebook post comments and send private Messenger DMs by keyword"],
-  "ai-studio": ["AI & Prompt Studio", "Configure your LLM endpoint, persona, and run live tests"],
+  "ai-studio": ["Automation & Models", "Configure model endpoints, routing, office hours, and test replies"],
   kb: ["Knowledge Base", "Manage verified business facts, pricing, and policies for AI"],
   channels: ["Meta Channels", "Configure WhatsApp Cloud API, Facebook Page, and Webhook security"],
   "team-backups": ["Team & Backups", "Manage staff RBAC accounts (Admin vs Agent) and SQLite database backups"],
@@ -77,7 +77,7 @@ async function checkAuth() {
     shell.classList.add("hidden");
     document.getElementById("auth-subtitle").textContent = st.needs_setup
       ? "First-run setup: create your production admin account"
-      : "Sign in to manage your WhatsApp & Messenger AI";
+      : "Sign in to your messaging workspace";
     document.getElementById("auth-submit-btn").textContent = st.needs_setup ? "Create Admin Account" : "Sign In";
     return;
   }
@@ -235,7 +235,7 @@ async function loadStatsAndLogs() {
   document.getElementById("wa-quota-text").textContent = `${st.wa_month_sent} / ${st.wa_monthly_quota}`;
   const bar = document.getElementById("wa-quota-bar");
   bar.style.width = `${pct}%`;
-  bar.style.background = pct >= 90 ? "var(--danger)" : pct >= 70 ? "var(--amber)" : "var(--primary)";
+  bar.style.background = pct >= 90 ? "var(--danger)" : pct >= 70 ? "var(--amber)" : "var(--ink)";
 
   document.getElementById("fb-month-count").textContent = st.fb_month_sent;
   document.getElementById("failed-month-count").textContent = st.failed_month;
@@ -380,8 +380,7 @@ async function runAISimulation(runLlm) {
     if (!runLlm || !res.llm) {
       document.getElementById("test-llm-meta").textContent = `Dry-Run Only (0 tokens)${kbNote}`;
       document.getElementById("test-llm-reply").textContent = res.lead_extracted
-        ? `Extracted Lead:
-${JSON.stringify(res.lead_extracted, null, 2)}`
+        ? `Extracted Lead:\n${JSON.stringify(res.lead_extracted, null, 2)}`
         : "Pipeline rules evaluated. Click 'Run Full Simulation' to also generate an LLM reply.";
     } else if (res.llm.skipped) {
       document.getElementById("test-llm-meta").textContent = `LLM Skipped: ${res.llm.skipped_reason}${kbNote}`;
