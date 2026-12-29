@@ -74,11 +74,12 @@ def verify_password(password: str, stored_hash: str) -> bool:
         return False
 
 
-def create_session_token(user_id: int, username: str) -> str:
-    """Create an HMAC-SHA256 signed session token."""
+def create_session_token(user_id: int, username: str, role: str = "admin") -> str:
+    """Create an HMAC-SHA256 signed session token including the user's RBAC role."""
     payload = {
         "uid": user_id,
         "usr": username,
+        "role": role,
         "exp": int(time.time()) + SESSION_TTL_SECONDS,
         "jti": secrets.token_hex(8),
     }
@@ -107,6 +108,7 @@ def verify_session_token(token: str) -> dict[str, Any] | None:
 def verify_meta_signature(raw_body: bytes, signature_header: str | None, app_secret: str) -> bool:
     """Validate Meta X-Hub-Signature-256 header against raw request body."""
     if not app_secret:
+        # Only skip verification if admin has not configured an App Secret yet.
         return True
     if not signature_header or not signature_header.startswith("sha256="):
         return False

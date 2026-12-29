@@ -6,6 +6,7 @@ import csv
 import io
 import logging
 import secrets
+import sqlite3
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator
@@ -15,7 +16,7 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app import business_hours, kb_importer, llm_client, meta_client, telegram_client
+from app import backup_manager, business_hours, kb_importer, llm_client, meta_client, telegram_client
 from app.config import COOKIE_SECURE, SESSION_TTL_SECONDS
 from app.database import Database
 from app.debouncer import MessageDebouncer
@@ -95,6 +96,25 @@ class CommentRulePayload(BaseModel):
     enabled: bool = True
 
 
+class StaffCreatePayload(BaseModel):
+    username: str = Field(..., min_length=3, max_length=64)
+    password: str = Field(..., min_length=8, max_length=128)
+    role: str = Field(default="agent")
+    display_name: str = Field(default="", max_length=120)
+
+
+class StaffUpdatePayload(BaseModel):
+    role: str | None = None
+    display_name: str | None = Field(default=None, max_length=120)
+    is_active: bool | None = None
+    password: str | None = Field(default=None, min_length=8, max_length=128)
+
+
+class BackupCreatePayload(BaseModel):
+    label: str = Field(default="manual", max_length=24)
+    compress: bool = True
+
+
 def _csv_safe(value: Any) -> str:
     """Prevent spreadsheet formula injection when exporting CSV cells."""
     text = str(value or "")
@@ -117,7 +137,7 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
         yield
         await debouncer.flush_all()
 
-    app = FastAPI(title="OmniAI Hub", version="1.8.0", lifespan=lifespan)
+    app = FastAPI(title="OmniAI Hub", version="1.9.0", lifespan=lifespan)
     app.state.db = db
     app.state.debouncer = debouncer
     app.state.realtime = realtime
@@ -125,12 +145,30 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
     def get_db() -> Database:
         return app.state.db
 
-    def require_admin(request: Request) -> dict[str, Any]:
-        token = request.cookies.get(SESSION_COOKIE_NAME)
+    def _resolve_active_session(token: str | None, repo: Database) -> dict[str, Any] | None:
         payload = verify_session_token(token or "")
         if not payload:
+            return None
+        user = repo.get_user_by_id(int(payload.get("uid", 0)))
+        if not user or not user["is_active"]:
+            return None
+        return {
+            "uid": user["id"],
+            "usr": user["username"],
+            "role": user["role"],
+            "display_name": user["display_name"],
+        }
+
+    def require_user(request: Request, repo: Database = Depends(get_db)) -> dict[str, Any]:
+        session = _resolve_active_session(request.cookies.get(SESSION_COOKIE_NAME), repo)
+        if not session:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
-        return payload
+        return session
+
+    def require_admin(user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+        if user["role"] != "admin":
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin privileges required.")
+        return user
 
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
@@ -145,12 +183,13 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
     @app.get("/api/auth/status")
     async def auth_status(request: Request, repo: Database = Depends(get_db)) -> dict[str, Any]:
         needs_setup = repo.admin_count() == 0
-        token = request.cookies.get(SESSION_COOKIE_NAME)
-        session = verify_session_token(token or "")
+        session = _resolve_active_session(request.cookies.get(SESSION_COOKIE_NAME), repo)
         return {
             "needs_setup": needs_setup,
             "authenticated": session is not None,
             "username": session["usr"] if session else None,
+            "role": session["role"] if session else None,
+            "display_name": session["display_name"] if session else None,
         }
 
     @app.post("/api/auth/setup")
@@ -158,7 +197,7 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
         if repo.admin_count() > 0:
             raise HTTPException(status_code=403, detail="Admin account already configured.")
         user = repo.create_admin(body.username, hash_password(body.password))
-        token = create_session_token(user["id"], user["username"])
+        token = create_session_token(user["id"], user["username"], role="admin")
         response.set_cookie(
             key=SESSION_COOKIE_NAME,
             value=token,
@@ -167,15 +206,18 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
             samesite="lax",
             max_age=SESSION_TTL_SECONDS,
         )
-        return {"authenticated": True, "username": user["username"]}
+        return {"authenticated": True, "username": user["username"], "role": "admin"}
 
     @app.post("/api/auth/login")
     async def auth_login(body: AuthCredentials, response: Response, repo: Database = Depends(get_db)) -> dict[str, Any]:
         user = repo.get_admin_by_username(body.username)
         if not user or not verify_password(body.password, user["password_hash"]):
             raise HTTPException(status_code=401, detail="Invalid username or password.")
+        if not user.get("is_active", 1):
+            raise HTTPException(status_code=403, detail="Account is disabled. Contact an administrator.")
+        role = user.get("role", "admin")
         repo.touch_admin_login(user["id"])
-        token = create_session_token(user["id"], user["username"])
+        token = create_session_token(user["id"], user["username"], role=role)
         response.set_cookie(
             key=SESSION_COOKIE_NAME,
             value=token,
@@ -184,7 +226,7 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
             samesite="lax",
             max_age=SESSION_TTL_SECONDS,
         )
-        return {"authenticated": True, "username": user["username"]}
+        return {"authenticated": True, "username": user["username"], "role": role}
 
     @app.post("/api/auth/logout")
     async def auth_logout(response: Response) -> dict[str, bool]:
@@ -249,13 +291,13 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
         return {"status": "received", "queued": len(messages), "comments_queued": len(comments)}
 
     @app.get("/api/stats")
-    async def api_stats(_: dict = Depends(require_admin), repo: Database = Depends(get_db)) -> dict[str, Any]:
+    async def api_stats(_: dict = Depends(require_user), repo: Database = Depends(get_db)) -> dict[str, Any]:
         stats = repo.get_stats()
         stats["schedule_status"] = business_hours.evaluate_business_hours(repo.get_all_settings(masked=False)).to_dict()
         return stats
 
     @app.get("/api/schedule/status")
-    async def api_schedule_status(_: dict = Depends(require_admin), repo: Database = Depends(get_db)) -> dict[str, Any]:
+    async def api_schedule_status(_: dict = Depends(require_user), repo: Database = Depends(get_db)) -> dict[str, Any]:
         return business_hours.evaluate_business_hours(repo.get_all_settings(masked=False)).to_dict()
 
     @app.get("/api/settings")
@@ -328,7 +370,7 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
             raise HTTPException(status_code=502, detail=str(exc))
 
     @app.get("/api/kb")
-    async def api_list_kb(_: dict = Depends(require_admin), repo: Database = Depends(get_db)) -> list[dict[str, Any]]:
+    async def api_list_kb(_: dict = Depends(require_user), repo: Database = Depends(get_db)) -> list[dict[str, Any]]:
         return repo.list_kb(only_enabled=False)
 
     @app.post("/api/kb", status_code=201)
@@ -425,7 +467,7 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
     async def api_list_contacts(
         platform: str | None = Query(default=None),
         search: str | None = Query(default=None),
-        _: dict = Depends(require_admin),
+        _: dict = Depends(require_user),
         repo: Database = Depends(get_db),
     ) -> list[dict[str, Any]]:
         return repo.list_contacts(platform=platform, search=search)
@@ -433,7 +475,7 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
     @app.get("/api/contacts/{contact_id}/messages")
     async def api_contact_messages(
         contact_id: int,
-        _: dict = Depends(require_admin),
+        _: dict = Depends(require_user),
         repo: Database = Depends(get_db),
     ) -> dict[str, Any]:
         contact = repo.get_contact(contact_id)
@@ -448,7 +490,7 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
     async def api_toggle_contact_ai(
         contact_id: int,
         body: ToggleAIPayload,
-        _: dict = Depends(require_admin),
+        _: dict = Depends(require_user),
         repo: Database = Depends(get_db),
     ) -> dict[str, Any]:
         updated = repo.set_contact_ai_paused(contact_id, body.paused)
@@ -470,7 +512,7 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
     async def api_manual_send(
         contact_id: int,
         body: ManualSendPayload,
-        _: dict = Depends(require_admin),
+        _: dict = Depends(require_user),
         repo: Database = Depends(get_db),
     ) -> dict[str, Any]:
         contact = repo.get_contact(contact_id)
@@ -535,7 +577,7 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
         lead_status: str | None = Query(default=None, alias="status"),
         lead_type: str | None = Query(default=None),
         search: str | None = Query(default=None),
-        _: dict = Depends(require_admin),
+        _: dict = Depends(require_user),
         repo: Database = Depends(get_db),
     ) -> list[dict[str, Any]]:
         return repo.list_leads(status=lead_status, lead_type=lead_type, search=search)
@@ -543,7 +585,7 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
     @app.post("/api/leads", status_code=201)
     async def api_create_lead(
         body: LeadCreatePayload,
-        _: dict = Depends(require_admin),
+        _: dict = Depends(require_user),
         repo: Database = Depends(get_db),
     ) -> dict[str, Any]:
         saved, _ = repo.upsert_captured_lead(
@@ -562,7 +604,7 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
     async def api_update_lead(
         lead_id: int,
         body: LeadUpdatePayload,
-        _: dict = Depends(require_admin),
+        _: dict = Depends(require_user),
         repo: Database = Depends(get_db),
     ) -> dict[str, Any]:
         updated = repo.update_lead(
@@ -594,7 +636,7 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
         lead_status: str | None = Query(default=None, alias="status"),
         lead_type: str | None = Query(default=None),
         search: str | None = Query(default=None),
-        _: dict = Depends(require_admin),
+        _: dict = Depends(require_user),
         repo: Database = Depends(get_db),
     ) -> Response:
         rows = repo.list_leads(status=lead_status, lead_type=lead_type, search=search, limit=5000)
@@ -690,10 +732,193 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
     ) -> list[dict[str, Any]]:
         return repo.list_webhook_logs(limit=limit)
 
+    # --- Staff Accounts (RBAC) API (Admin Only) ---
+
+    @app.get("/api/users")
+    async def api_list_users(
+        _: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> list[dict[str, Any]]:
+        return repo.list_users()
+
+    @app.post("/api/users", status_code=201)
+    async def api_create_user(
+        body: StaffCreatePayload,
+        admin: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        role = body.role.strip().lower()
+        if role not in ("admin", "agent"):
+            raise HTTPException(status_code=400, detail="Role must be 'admin' or 'agent'.")
+        try:
+            created = repo.create_user(
+                body.username,
+                hash_password(body.password),
+                role=role,
+                display_name=body.display_name,
+            )
+        except sqlite3.IntegrityError:
+            raise HTTPException(status_code=409, detail="Username already exists.")
+        repo.add_webhook_log(
+            "system",
+            "staff_created",
+            200,
+            f"Admin {admin['usr']} created {role} account '{created['username']}'",
+        )
+        return created
+
+    @app.patch("/api/users/{user_id}")
+    async def api_update_user(
+        user_id: int,
+        body: StaffUpdatePayload,
+        admin: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        target = repo.get_user_by_id(user_id)
+        if not target:
+            raise HTTPException(status_code=404, detail="User not found.")
+
+        if body.role is not None and body.role.strip().lower() not in ("admin", "agent"):
+            raise HTTPException(status_code=400, detail="Role must be 'admin' or 'agent'.")
+
+        if user_id == admin["uid"]:
+            if body.is_active is False:
+                raise HTTPException(status_code=400, detail="You cannot disable your own account.")
+            if body.role is not None and body.role.strip().lower() != "admin":
+                raise HTTPException(status_code=400, detail="You cannot demote your own admin role.")
+
+        will_lose_admin = (
+            target["role"] == "admin"
+            and target["is_active"]
+            and (
+                (body.role is not None and body.role.strip().lower() != "admin")
+                or body.is_active is False
+            )
+        )
+        if will_lose_admin and repo.active_admin_count() <= 1:
+            raise HTTPException(status_code=400, detail="Cannot remove or disable the last active admin.")
+
+        pw_hash = hash_password(body.password) if body.password else None
+        updated = repo.update_user(
+            user_id,
+            role=body.role,
+            display_name=body.display_name,
+            is_active=body.is_active,
+            password_hash=pw_hash,
+        )
+        repo.add_webhook_log(
+            "system",
+            "staff_updated",
+            200,
+            f"Admin {admin['usr']} updated user '{target['username']}'",
+        )
+        return updated
+
+    @app.delete("/api/users/{user_id}")
+    async def api_delete_user(
+        user_id: int,
+        admin: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, bool]:
+        target = repo.get_user_by_id(user_id)
+        if not target:
+            raise HTTPException(status_code=404, detail="User not found.")
+        if user_id == admin["uid"]:
+            raise HTTPException(status_code=400, detail="You cannot delete your own account.")
+        if target["role"] == "admin" and target["is_active"] and repo.active_admin_count() <= 1:
+            raise HTTPException(status_code=400, detail="Cannot delete the last active admin.")
+        repo.delete_user(user_id)
+        repo.add_webhook_log(
+            "system",
+            "staff_deleted",
+            200,
+            f"Admin {admin['usr']} deleted user '{target['username']}'",
+        )
+        return {"deleted": True}
+
+    # --- SQLite Database Backups API (Admin Only) ---
+
+    @app.get("/api/backups")
+    async def api_list_backups(
+        _: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        backup_dir = backup_manager.get_backup_dir(repo.db_path)
+        settings = repo.get_all_settings(masked=False)
+        retention = int(settings.get("backup_retention_count", "14") or "14")
+        db_size = repo.db_path.stat().st_size if repo.db_path.is_file() else 0
+        return {
+            "db_size_bytes": db_size,
+            "retention_count": retention,
+            "backups": backup_manager.list_backups(backup_dir),
+        }
+
+    @app.post("/api/backups/create", status_code=201)
+    async def api_create_backup(
+        body: BackupCreatePayload | None = None,
+        admin: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        payload = body or BackupCreatePayload()
+        backup_dir = backup_manager.get_backup_dir(repo.db_path)
+        settings = repo.get_all_settings(masked=False)
+        retention = int(settings.get("backup_retention_count", "14") or "14")
+        created = backup_manager.create_sqlite_backup(
+            db_path=repo.db_path,
+            backup_dir=backup_dir,
+            label=payload.label,
+            compress=payload.compress,
+            max_backups=retention,
+        )
+        repo.add_webhook_log(
+            "system",
+            "backup_created",
+            200,
+            f"Admin {admin['usr']} created SQLite backup {created['filename']} ({created['size_bytes']} bytes)",
+        )
+        return {
+            "ok": True,
+            "filename": created["filename"],
+            "size_bytes": created["size_bytes"],
+            "compressed": created["compressed"],
+            "created_at": created["created_at"],
+            "pruned_count": created["pruned_count"],
+        }
+
+    @app.get("/api/backups/{filename}/download")
+    async def api_download_backup(
+        filename: str,
+        _: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> FileResponse:
+        backup_dir = backup_manager.get_backup_dir(repo.db_path)
+        target = backup_manager.resolve_backup_file(backup_dir, filename)
+        if not target:
+            raise HTTPException(status_code=404, detail="Backup file not found.")
+        media = "application/gzip" if target.name.endswith(".gz") else "application/octet-stream"
+        return FileResponse(path=target, media_type=media, filename=target.name)
+
+    @app.delete("/api/backups/{filename}")
+    async def api_delete_backup(
+        filename: str,
+        admin: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, bool]:
+        backup_dir = backup_manager.get_backup_dir(repo.db_path)
+        if not backup_manager.delete_backup(backup_dir, filename):
+            raise HTTPException(status_code=404, detail="Backup file not found.")
+        repo.add_webhook_log(
+            "system",
+            "backup_deleted",
+            200,
+            f"Admin {admin['usr']} deleted backup {filename}",
+        )
+        return {"deleted": True}
+
     @app.websocket("/ws/inbox")
     async def ws_inbox(websocket: WebSocket) -> None:
         token = websocket.cookies.get(SESSION_COOKIE_NAME)
-        session = verify_session_token(token or "")
+        session = _resolve_active_session(token, app.state.db)
         if not session:
             await websocket.close(code=1008)
             return
@@ -704,6 +929,7 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
                     "type": "connected",
                     "data": {
                         "username": session["usr"],
+                        "role": session["role"],
                         "active_clients": app.state.realtime.active_count,
                     },
                 }

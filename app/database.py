@@ -72,8 +72,10 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "business_hours_end": "21:00",
     "business_hours_mode": "office_hours_ai",
     "after_hours_message": "ধন্যবাদ আপনার মেসেজের জন্য! আমাদের অফিস টাইম এখন শেষ। আগামী কর্মদিবসে আমাদের টিম আপনার সাথে যোগাযোগ করবে।",
+    "backup_retention_count": "14",
 }
 
+VALID_USER_ROLES = {"admin", "agent"}
 VALID_LEAD_TYPES = {"order", "lead"}
 VALID_LEAD_STATUSES = {"new", "confirmed", "completed", "cancelled"}
 
@@ -122,6 +124,9 @@ class Database:
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     username TEXT NOT NULL UNIQUE,
                     password_hash TEXT NOT NULL,
+                    role TEXT NOT NULL DEFAULT 'admin' CHECK(role IN ('admin', 'agent')),
+                    display_name TEXT NOT NULL DEFAULT '',
+                    is_active INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT NOT NULL,
                     last_login_at TEXT
                 );
@@ -229,6 +234,23 @@ class Database:
                 );
                 """
             )
+            # Backward-compatible migration for existing databases created before Step 9 RBAC
+            existing_cols = {
+                row["name"] for row in conn.execute("PRAGMA table_info(admin_users)").fetchall()
+            }
+            if "role" not in existing_cols:
+                conn.execute(
+                    "ALTER TABLE admin_users ADD COLUMN role TEXT NOT NULL DEFAULT 'admin'"
+                )
+            if "display_name" not in existing_cols:
+                conn.execute(
+                    "ALTER TABLE admin_users ADD COLUMN display_name TEXT NOT NULL DEFAULT ''"
+                )
+            if "is_active" not in existing_cols:
+                conn.execute(
+                    "ALTER TABLE admin_users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1"
+                )
+
             now = utc_now()
             for key, default_val in DEFAULT_SETTINGS.items():
                 val = secrets.token_urlsafe(24) if key == "meta_verify_token" else default_val
@@ -246,14 +268,48 @@ class Database:
             row = conn.execute("SELECT COUNT(*) AS cnt FROM admin_users").fetchone()
             return int(row["cnt"])
 
-    def create_admin(self, username: str, password_hash: str) -> dict[str, Any]:
+    def active_admin_count(self) -> int:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM admin_users WHERE role = 'admin' AND is_active = 1"
+            ).fetchone()
+            return int(row["cnt"])
+
+    def create_user(
+        self,
+        username: str,
+        password_hash: str,
+        *,
+        role: str = "admin",
+        display_name: str = "",
+        is_active: bool = True,
+    ) -> dict[str, Any]:
+        clean_role = role.strip().lower()
+        if clean_role not in VALID_USER_ROLES:
+            raise ValueError(f"Invalid role: {role}")
+        clean_username = username.strip().lower()
+        clean_name = display_name.strip()
         now = utc_now()
         with self.connect() as conn:
             cur = conn.execute(
-                "INSERT INTO admin_users (username, password_hash, created_at) VALUES (?, ?, ?)",
-                (username.strip().lower(), password_hash, now),
+                """
+                INSERT INTO admin_users (username, password_hash, role, display_name, is_active, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (clean_username, password_hash, clean_role, clean_name, 1 if is_active else 0, now),
             )
-            return {"id": cur.lastrowid, "username": username.strip().lower()}
+            return {
+                "id": int(cur.lastrowid),
+                "username": clean_username,
+                "role": clean_role,
+                "display_name": clean_name,
+                "is_active": bool(is_active),
+                "created_at": now,
+                "last_login_at": None,
+            }
+
+    def create_admin(self, username: str, password_hash: str) -> dict[str, Any]:
+        return self.create_user(username, password_hash, role="admin")
 
     def get_admin_by_username(self, username: str) -> dict[str, Any] | None:
         with self.connect() as conn:
@@ -262,6 +318,81 @@ class Database:
                 (username.strip().lower(),),
             ).fetchone()
             return dict(row) if row else None
+
+    def get_user_by_id(self, user_id: int) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT id, username, role, display_name, is_active, created_at, last_login_at FROM admin_users WHERE id = ?",
+                (user_id,),
+            ).fetchone()
+            if not row:
+                return None
+            item = dict(row)
+            item["is_active"] = bool(item["is_active"])
+            return item
+
+    def list_users(self) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, username, role, display_name, is_active, created_at, last_login_at
+                FROM admin_users
+                ORDER BY CASE WHEN role = 'admin' THEN 0 ELSE 1 END, id ASC
+                """
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            item = dict(r)
+            item["is_active"] = bool(item["is_active"])
+            out.append(item)
+        return out
+
+    def update_user(
+        self,
+        user_id: int,
+        *,
+        role: str | None = None,
+        display_name: str | None = None,
+        is_active: bool | None = None,
+        password_hash: str | None = None,
+    ) -> dict[str, Any] | None:
+        existing = self.get_user_by_id(user_id)
+        if not existing:
+            return None
+        new_role = existing["role"]
+        if role is not None:
+            clean_role = role.strip().lower()
+            if clean_role not in VALID_USER_ROLES:
+                raise ValueError(f"Invalid role: {role}")
+            new_role = clean_role
+        new_display = existing["display_name"] if display_name is None else display_name.strip()
+        new_active = existing["is_active"] if is_active is None else bool(is_active)
+
+        with self.connect() as conn:
+            if password_hash:
+                conn.execute(
+                    """
+                    UPDATE admin_users
+                    SET role = ?, display_name = ?, is_active = ?, password_hash = ?
+                    WHERE id = ?
+                    """,
+                    (new_role, new_display, 1 if new_active else 0, password_hash, user_id),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE admin_users
+                    SET role = ?, display_name = ?, is_active = ?
+                    WHERE id = ?
+                    """,
+                    (new_role, new_display, 1 if new_active else 0, user_id),
+                )
+        return self.get_user_by_id(user_id)
+
+    def delete_user(self, user_id: int) -> bool:
+        with self.connect() as conn:
+            cur = conn.execute("DELETE FROM admin_users WHERE id = ?", (user_id,))
+            return cur.rowcount > 0
 
     def touch_admin_login(self, user_id: int) -> None:
         with self.connect() as conn:
