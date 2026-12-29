@@ -18,7 +18,7 @@ logger = logging.getLogger("omni_ai_hub.processor")
 
 @dataclass
 class MediaAttachment:
-    kind: str  # "image" | "audio"
+    kind: str  # "image" | "audio" | "video"
     media_id: str = ""
     url: str = ""
     mime_type: str = ""
@@ -42,6 +42,8 @@ def _format_stored_content(item: InboundMessage) -> str:
             tags.append("[Image]")
         elif att.kind == "audio":
             tags.append("[Voice Note]")
+        elif att.kind == "video":
+            tags.append("[Video]")
     prefix = " ".join(tags)
     body = item.text.strip()
     if prefix and body:
@@ -104,6 +106,18 @@ def extract_meta_messages(payload: dict[str, Any]) -> list[InboundMessage]:
                                     mime_type=str(aud_obj.get("mime_type") or "audio/ogg"),
                                 )
                             )
+                    elif msg_type == "video":
+                        vid_obj = msg.get("video") or {}
+                        media_id = str(vid_obj.get("id") or "").strip()
+                        text = (vid_obj.get("caption") or "").strip()
+                        if media_id:
+                            attachments.append(
+                                MediaAttachment(
+                                    kind="video",
+                                    media_id=media_id,
+                                    mime_type=str(vid_obj.get("mime_type") or "video/mp4"),
+                                )
+                            )
 
                     if sender_id and (text or attachments):
                         extracted.append(
@@ -134,8 +148,12 @@ def extract_meta_messages(payload: dict[str, Any]) -> list[InboundMessage]:
                 for att in message_obj.get("attachments") or []:
                     att_type = (att.get("type") or "").lower()
                     att_url = ((att.get("payload") or {}).get("url") or "").strip()
-                    if att_type in ("image", "audio") and att_url:
-                        default_mime = "image/jpeg" if att_type == "image" else "audio/mp4"
+                    if att_type in ("image", "audio", "video") and att_url:
+                        default_mime = {
+                            "image": "image/jpeg",
+                            "audio": "audio/mp4",
+                            "video": "video/mp4",
+                        }[att_type]
                         attachments.append(
                             MediaAttachment(
                                 kind=att_type,
@@ -206,23 +224,31 @@ async def _download_inbound_media(
         max_mb = max(1, min(20, int(settings.get("multimodal_max_mb") or "10")))
     except ValueError:
         max_mb = 10
+    try:
+        video_max_mb = max(1, min(20, int(settings.get("multimodal_video_max_mb") or "15")))
+    except ValueError:
+        video_max_mb = 15
     max_bytes = max_mb * 1024 * 1024
+    video_max_bytes = video_max_mb * 1024 * 1024
 
     downloaded: list[dict[str, Any]] = []
     for att in item.attachments[:4]:  # cap to 4 attachments per merged turn
+        att_limit = video_max_bytes if att.kind == "video" else max_bytes
+        wa_fallback = {"image": "image/jpeg", "audio": "audio/ogg", "video": "video/mp4"}.get(att.kind, "application/octet-stream")
+        fb_fallback = {"image": "image/jpeg", "audio": "audio/mp4", "video": "video/mp4"}.get(att.kind, "application/octet-stream")
         try:
             if item.platform == "whatsapp" and att.media_id:
                 data, mime = await meta_client.download_whatsapp_media(
                     media_id=att.media_id,
                     access_token=settings.get("whatsapp_access_token", ""),
-                    fallback_mime=att.mime_type or ("image/jpeg" if att.kind == "image" else "audio/ogg"),
-                    max_bytes=max_bytes,
+                    fallback_mime=att.mime_type or wa_fallback,
+                    max_bytes=att_limit,
                 )
             elif item.platform == "messenger" and att.url:
                 data, mime = await meta_client.download_messenger_media(
                     media_url=att.url,
-                    fallback_mime=att.mime_type or ("image/jpeg" if att.kind == "image" else "audio/mp4"),
-                    max_bytes=max_bytes,
+                    fallback_mime=att.mime_type or fb_fallback,
+                    max_bytes=att_limit,
                 )
             else:
                 continue
@@ -563,6 +589,8 @@ async def dispatch_ai_reply(
     latency_ms = 0
     llm_error = ""
     provider_used = "primary"
+    route_used = "text"
+    model_used = ""
 
     try:
         llm_settings = settings
@@ -583,6 +611,15 @@ async def dispatch_ai_reply(
         tokens_used = llm_res.tokens_used
         latency_ms = llm_res.latency_ms
         provider_used = llm_res.provider_used
+        route_used = getattr(llm_res, "route_used", "text") or "text"
+        model_used = getattr(llm_res, "model_used", "") or ""
+        if getattr(llm_res, "transcript", ""):
+            db.add_webhook_log(
+                item.platform,
+                "voice_transcribed",
+                200,
+                f"Whisper STT transcript ({contact['display_name']}): {llm_res.transcript[:180]}",
+            )
         if llm_res.provider_used == "fallback":
             db.add_webhook_log(
                 item.platform,
@@ -639,12 +676,14 @@ async def dispatch_ai_reply(
             await realtime.broadcast("message_sent", {"contact_id": contact["id"], "message": sent_msg})
         merge_tag = f", merged {merged_count} msgs" if merged_count > 1 else ""
         media_tag = f", {len(media_items)} media" if media_items else ""
+        route_tag = f", route={route_used}" if route_used not in ("text", "multimodal") else ""
+        model_tag = f"/{model_used}" if (route_tag and model_used) else ""
         fallback_tag = ", via fallback LLM" if provider_used == "fallback" else ""
         db.add_webhook_log(
             item.platform,
             "ai_reply_sent",
             200,
-            f"Replied to {contact['display_name']} ({latency_ms}ms, {tokens_used} tok{merge_tag}{media_tag}{fallback_tag})",
+            f"Replied to {contact['display_name']} ({latency_ms}ms, {tokens_used} tok{merge_tag}{media_tag}{route_tag}{model_tag}{fallback_tag})",
         )
     except Exception as exc:
         logger.exception("Meta delivery failure for contact %s: %s", contact["id"], exc)
