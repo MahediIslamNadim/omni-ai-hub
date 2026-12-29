@@ -266,12 +266,20 @@
                   <h3 id="thread-name">Customer</h3>
                   <span id="thread-meta" class="muted small"></span>
                 </div>
-                <button id="thread-handoff-btn" class="btn btn-secondary btn-sm">Pause AI (Take Over)</button>
+                <div class="thread-header-actions">
+                  <button type="button" id="thread-export-btn" class="btn btn-secondary btn-sm" title="Download full conversation transcript (.txt)">Export Chat</button>
+                  <button id="thread-handoff-btn" class="btn btn-secondary btn-sm">Pause AI (Take Over)</button>
+                </div>
               </div>
               <div class="contact-tags-bar" style="display:flex;align-items:center;gap:8px;padding:8px 14px;border-bottom:1px solid rgba(148,163,184,.2);flex-wrap:wrap;">
                 <span class="muted small" style="font-weight:600;">CRM Tags:</span>
                 <input type="text" id="contact-tags-input" placeholder="vip, pending, repeat (comma-separated)" style="flex:1;min-width:160px;padding:5px 8px;font-size:12px;" />
                 <button type="button" id="save-contact-tags-btn" class="btn btn-secondary btn-sm">Save Tags</button>
+              </div>
+              <div class="contact-notes-bar">
+                <span class="muted small" style="font-weight:600;">Internal Note:</span>
+                <input type="text" id="contact-notes-input" placeholder="Private staff note (delivery preference, payment status, follow-up...)" maxlength="2000" />
+                <button type="button" id="save-contact-notes-btn" class="btn btn-secondary btn-sm">Save Note</button>
               </div>
               <div id="thread-messages" class="thread-messages"></div>
               <div id="quick-replies-bar" style="padding:8px 14px;border-top:1px solid rgba(148,163,184,.2);background:rgba(15,23,42,.25);">
@@ -953,6 +961,32 @@
               </tbody>
             </table>
           </div>
+        </div>
+
+        <div class="card" style="margin-top: 18px;">
+          <div class="card-header">
+            <h3>SQLite Storage &amp; Retention Maintenance</h3>
+            <button type="button" id="refresh-maintenance-btn" class="btn btn-secondary btn-sm">Refresh Stats</button>
+          </div>
+          <p class="muted small" style="margin-top: 0;">Monitor SQLite + WAL disk usage on your VPS, prune old audit/telemetry logs, clear expired revoked tokens, and truncate the WAL file safely.</p>
+          <div id="maintenance-pills" class="maintenance-pills">
+            <span class="badge">Loading storage stats...</span>
+          </div>
+          <form id="maintenance-cleanup-form" class="maintenance-form">
+            <label class="field" style="margin-bottom:0;">
+              <span>Keep Webhook Logs (Days)</span>
+              <input type="number" id="maint-webhook-days" min="1" max="3650" value="30" />
+            </label>
+            <label class="field" style="margin-bottom:0;">
+              <span>Keep LLM Telemetry (Days)</span>
+              <input type="number" id="maint-llm-days" min="1" max="3650" value="90" />
+            </label>
+            <label class="checkbox-row" style="margin-bottom:0;align-self:end;padding-bottom:8px;">
+              <input type="checkbox" id="maint-wal-checkpoint" checked />
+              <span>Truncate WAL Checkpoint</span>
+            </label>
+            <button type="submit" id="run-maintenance-btn" class="btn btn-primary btn-sm" style="align-self:end;">Run Cleanup</button>
+          </form>
         </div>
       </section>
     </main>
