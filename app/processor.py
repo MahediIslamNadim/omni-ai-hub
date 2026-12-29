@@ -170,6 +170,7 @@ async def dispatch_ai_reply(
 
     history_limit = max(2, min(30, int(settings.get("history_window") or "10")))
     full_history = db.get_contact_messages(contact["id"], limit=history_limit + merged_count)
+    # Exclude the current burst tail so the merged text is sent cleanly as the latest user turn
     prior_history = full_history[:-merged_count] if merged_count > 0 and len(full_history) >= merged_count else []
     kb_entries = db.list_kb(only_enabled=True)
 
@@ -177,6 +178,7 @@ async def dispatch_ai_reply(
     tokens_used = 0
     latency_ms = 0
     llm_error = ""
+    provider_used = "primary"
 
     try:
         llm_res = await llm_client.generate_ai_reply(
@@ -188,6 +190,14 @@ async def dispatch_ai_reply(
         reply_text = llm_res.reply_text
         tokens_used = llm_res.tokens_used
         latency_ms = llm_res.latency_ms
+        provider_used = llm_res.provider_used
+        if llm_res.provider_used == "fallback":
+            db.add_webhook_log(
+                item.platform,
+                "llm_fallback",
+                200,
+                f"Primary LLM failed ({llm_res.fallback_reason[:180]}); switched to fallback model {llm_res.model_used or 'secondary'}",
+            )
     except Exception as exc:
         llm_error = str(exc)
         logger.exception("LLM failure for contact %s: %s", contact["id"], exc)
@@ -234,11 +244,12 @@ async def dispatch_ai_reply(
             latency_ms=latency_ms,
         )
         merge_tag = f", merged {merged_count} msgs" if merged_count > 1 else ""
+        fallback_tag = ", via fallback LLM" if provider_used == "fallback" else ""
         db.add_webhook_log(
             item.platform,
             "ai_reply_sent",
             200,
-            f"Replied to {contact['display_name']} ({latency_ms}ms, {tokens_used} tok{merge_tag})",
+            f"Replied to {contact['display_name']} ({latency_ms}ms, {tokens_used} tok{merge_tag}{fallback_tag})",
         )
     except Exception as exc:
         logger.exception("Meta delivery failure for contact %s: %s", contact["id"], exc)

@@ -75,7 +75,7 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
         yield
         await debouncer.flush_all()
 
-    app = FastAPI(title="OmniAI Hub", version="1.1.0", lifespan=lifespan)
+    app = FastAPI(title="OmniAI Hub", version="1.2.0", lifespan=lifespan)
     app.state.db = db
     app.state.debouncer = debouncer
 
@@ -240,6 +240,9 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
                 "tokens_used": result.tokens_used,
                 "latency_ms": result.latency_ms,
                 "matched_kb": result.matched_kb_titles,
+                "provider_used": result.provider_used,
+                "model_used": result.model_used,
+                "fallback_reason": result.fallback_reason,
             }
         except Exception as exc:
             raise HTTPException(status_code=502, detail=str(exc))

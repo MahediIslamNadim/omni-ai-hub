@@ -1,4 +1,4 @@
-"""Automated end-to-end tests for OmniAI Hub (auth, encryption, webhooks, KB, handoff, debouncing)."""
+"""Automated end-to-end tests for OmniAI Hub (auth, encryption, webhooks, KB, handoff, debouncing, multi-LLM fallback)."""
 
 from __future__ import annotations
 
@@ -9,11 +9,13 @@ import json
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from app.database import Database
 from app.debouncer import MessageDebouncer
-from app.llm_client import LLMResult, retrieve_relevant_kb
+from app.llm_client import LLMResult, generate_ai_reply, retrieve_relevant_kb
 from app.main import create_app
 from app.processor import InboundMessage, dispatch_ai_reply, enqueue_inbound_message
 from app.security import SECRET_MASK
@@ -234,6 +236,7 @@ def test_message_debouncing_merges_rapid_burst(tmp_path: Path) -> None:
                 InboundMessage("whatsapp", "8801711111111", "Rahim", "wamid.b1", "ভাই"),
                 InboundMessage("whatsapp", "8801711111111", "Rahim", "wamid.b2", "আছেন?"),
                 InboundMessage("whatsapp", "8801711111111", "Rahim", "wamid.b3", "ডিসপ্লে দাম কত?"),
+                # Duplicate retry of b2 must be ignored before buffering
                 InboundMessage("whatsapp", "8801711111111", "Rahim", "wamid.b2", "আছেন?"),
             ]
             for msg in burst:
@@ -253,6 +256,7 @@ def test_message_debouncing_merges_rapid_burst(tmp_path: Path) -> None:
         contacts = db.list_contacts()
         assert len(contacts) == 1
         msgs = db.get_contact_messages(contacts[0]["id"])
+        # 3 unique inbound messages + 1 merged outbound AI reply
         assert len(msgs) == 4
         logs = db.list_webhook_logs(limit=10)
         assert any(log["event_type"] == "debounced_merge" for log in logs)
@@ -289,6 +293,7 @@ def test_message_debouncing_isolates_contacts_and_respects_pause(tmp_path: Path)
             await enqueue_inbound_message(db, debouncer, InboundMessage("messenger", "PSID_888", "B", "m.1", "হাই"))
             await enqueue_inbound_message(db, debouncer, InboundMessage("messenger", "PSID_888", "B", "m.2", "দাম কত?"))
 
+            # Pause WhatsApp contact A before the debounce timer fires
             wa_contact = [c for c in db.list_contacts() if c["platform"] == "whatsapp"][0]
             db.set_contact_ai_paused(wa_contact["id"], True)
 
@@ -300,3 +305,201 @@ def test_message_debouncing_isolates_contacts_and_respects_pause(tmp_path: Path)
             assert mock_llm.await_args.kwargs["user_message"] == "হাই\nদাম কত?"
 
     asyncio.run(_run())
+
+
+def test_multi_llm_primary_success_skips_fallback() -> None:
+    """When primary LLM responds normally, fallback endpoint is never called."""
+    called_urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        called_urls.append(str(request.url))
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": "প্রাইমারি থেকে উত্তর!"}}],
+                "usage": {"total_tokens": 55},
+            },
+        )
+
+    settings = {
+        "business_name": "Mobile Doctor",
+        "system_prompt": "Be helpful.",
+        "llm_base_url": "https://primary.local/v1",
+        "llm_model": "primary-model",
+        "llm_api_key": "pk-123",
+        "llm_timeout_seconds": "10",
+        "llm_fallback_enabled": "true",
+        "llm_fallback_base_url": "https://backup.local/v1",
+        "llm_fallback_model": "backup-model",
+        "llm_fallback_api_key": "bk-456",
+    }
+
+    async def _run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            res = await generate_ai_reply(
+                settings=settings,
+                kb_entries=[],
+                history=[],
+                user_message="হ্যালো",
+                http_client=client,
+            )
+            assert res.reply_text == "প্রাইমারি থেকে উত্তর!"
+            assert res.provider_used == "primary"
+            assert res.model_used == "primary-model"
+            assert res.fallback_reason == ""
+            assert called_urls == ["https://primary.local/v1/chat/completions"]
+
+    asyncio.run(_run())
+
+
+def test_multi_llm_auto_fallback_on_primary_failure_and_audit_log(tmp_path: Path) -> None:
+    """Primary 503/timeout automatically fails over to secondary LLM and logs llm_fallback."""
+    called_urls: list[str] = []
+    auth_headers: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        called_urls.append(url)
+        auth_headers[url] = request.headers.get("authorization", "")
+        if url.startswith("https://primary.local"):
+            return httpx.Response(503, text="Service Unavailable")
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": "ব্যাকআপ LLM থেকে উত্তর!"}}],
+                "usage": {"total_tokens": 77},
+            },
+        )
+
+    settings = {
+        "business_name": "Mobile Doctor",
+        "system_prompt": "Be helpful.",
+        "llm_base_url": "https://primary.local/v1",
+        "llm_model": "primary-model",
+        "llm_api_key": "pk-123",
+        "llm_timeout_seconds": "5",
+        "llm_fallback_enabled": "true",
+        "llm_fallback_base_url": "https://backup.local/v1",
+        "llm_fallback_model": "gemini-2.5-flash",
+        "llm_fallback_api_key": "bk-secret-999",
+    }
+
+    async def _run() -> None:
+        with patch("app.llm_client.asyncio.sleep", new=AsyncMock()):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                res = await generate_ai_reply(
+                    settings=settings,
+                    kb_entries=[],
+                    history=[],
+                    user_message="দাম কত?",
+                    http_client=client,
+                )
+        assert res.reply_text == "ব্যাকআপ LLM থেকে উত্তর!"
+        assert res.provider_used == "fallback"
+        assert res.model_used == "gemini-2.5-flash"
+        assert "503" in res.fallback_reason
+        assert auth_headers["https://backup.local/v1/chat/completions"] == "Bearer bk-secret-999"
+        assert any(u.startswith("https://primary.local") for u in called_urls)
+        assert any(u.startswith("https://backup.local") for u in called_urls)
+
+        # Verify processor logs llm_fallback event when fallback is used
+        db = Database(db_path=tmp_path / "fallback_proc.db")
+        db.update_settings({"whatsapp_phone_number_id": "111", "whatsapp_access_token": "EAA"})
+        contact = db.upsert_contact("whatsapp", "8801799999999", "Sajib")
+        db.record_message(
+            contact_id=contact["id"],
+            platform="whatsapp",
+            direction="inbound",
+            sender_type="customer",
+            external_msg_id="wamid.fb.1",
+            content="দাম কত?",
+        )
+        with (
+            patch("app.llm_client.generate_ai_reply", new=AsyncMock(return_value=res)),
+            patch("app.meta_client.send_whatsapp_text", new=AsyncMock(return_value=["wamid.out.fb"])),
+            patch("app.meta_client.mark_whatsapp_read", new=AsyncMock()),
+        ):
+            await dispatch_ai_reply(
+                db,
+                contact["id"],
+                InboundMessage("whatsapp", "8801799999999", "Sajib", "wamid.fb.1", "দাম কত?"),
+            )
+        logs = db.list_webhook_logs(limit=10)
+        assert any(log["event_type"] == "llm_fallback" for log in logs)
+        assert any("via fallback LLM" in log["summary"] for log in logs if log["event_type"] == "ai_reply_sent")
+
+    asyncio.run(_run())
+
+
+def test_fallback_disabled_raises_and_key_is_encrypted_masked(tmp_path: Path) -> None:
+    """Fallback key is Fernet-encrypted/masked in API; disabled fallback does not call backup URL."""
+    app = create_app(db_path=tmp_path / "fallback_sec.db")
+    client = TestClient(app)
+    client.post("/api/auth/setup", json={"username": "nadim", "password": "StrongPassword123!"})
+
+    res = client.put(
+        "/api/settings",
+        json={
+            "llm_fallback_enabled": "true",
+            "llm_fallback_base_url": "https://backup.local/v1",
+            "llm_fallback_model": "groq-llama",
+            "llm_fallback_api_key": "gsk_super_secret_fallback_key",
+            "llm_timeout_seconds": "12",
+        },
+    )
+    assert res.status_code == 200
+    masked = res.json()
+    assert masked["llm_fallback_api_key"] == SECRET_MASK
+    assert masked["llm_fallback_enabled"] == "true"
+    assert masked["llm_timeout_seconds"] == "12"
+
+    # Re-submitting SECRET_MASK preserves the decrypted key
+    client.put("/api/settings", json={"llm_fallback_api_key": SECRET_MASK, "llm_fallback_model": "groq-llama-70b"})
+    raw = app.state.db.get_all_settings(masked=False)
+    assert raw["llm_fallback_api_key"] == "gsk_super_secret_fallback_key"
+    assert raw["llm_fallback_model"] == "groq-llama-70b"
+
+    # Test /api/test-llm exposes provider_used and fallback_reason
+    fake_fb = LLMResult(
+        reply_text="ব্যাকআপ থেকে টেস্ট সফল",
+        tokens_used=30,
+        latency_ms=180,
+        matched_kb_titles=[],
+        provider_used="fallback",
+        model_used="groq-llama-70b",
+        fallback_reason="Primary timeout",
+    )
+    with patch("app.llm_client.generate_ai_reply", new=AsyncMock(return_value=fake_fb)):
+        test_resp = client.post("/api/test-llm", json={"message": "হ্যালো"})
+        assert test_resp.status_code == 200
+        body = test_resp.json()
+        assert body["provider_used"] == "fallback"
+        assert body["model_used"] == "groq-llama-70b"
+        assert body["fallback_reason"] == "Primary timeout"
+
+    # When fallback is disabled, primary failure raises without calling backup
+    called_urls: list[str] = []
+
+    def fail_handler(request: httpx.Request) -> httpx.Response:
+        called_urls.append(str(request.url))
+        raise httpx.ReadTimeout("Primary timed out")
+
+    async def _run_disabled() -> None:
+        with patch("app.llm_client.asyncio.sleep", new=AsyncMock()):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(fail_handler)) as hc:
+                with pytest.raises(RuntimeError, match="LLM request failed"):
+                    await generate_ai_reply(
+                        settings={
+                            "llm_base_url": "https://primary.local/v1",
+                            "llm_model": "primary-model",
+                            "llm_fallback_enabled": "false",
+                            "llm_fallback_base_url": "https://backup.local/v1",
+                        },
+                        kb_entries=[],
+                        history=[],
+                        user_message="test",
+                        http_client=hc,
+                    )
+        assert all(u.startswith("https://primary.local") for u in called_urls)
+
+    asyncio.run(_run_disabled())

@@ -197,16 +197,16 @@
               <input type="text" name="business_name" required />
             </label>
             <label class="field">
-              <span>LLM Base URL (OpenAI-compatible: freellmapi, Gemini, OpenAI, Groq)</span>
+              <span>Primary LLM Base URL (OpenAI-compatible: freellmapi, Gemini, OpenAI, Groq)</span>
               <input type="url" name="llm_base_url" placeholder="http://127.0.0.1:8000/v1" required />
             </label>
             <div class="grid-2">
               <label class="field">
-                <span>Model Name</span>
+                <span>Primary Model Name</span>
                 <input type="text" name="llm_model" placeholder="gemini-2.5-flash" required />
               </label>
               <label class="field">
-                <span>LLM API Key (Encrypted at rest)</span>
+                <span>Primary LLM API Key (Encrypted at rest)</span>
                 <input type="password" name="llm_api_key" placeholder="Leave masked to keep existing" />
               </label>
             </div>
@@ -230,12 +230,42 @@
                 <input type="number" min="0" max="30" step="1" name="debounce_seconds" />
               </label>
             </div>
+
+            <h4 class="section-sub">Secondary / Fallback LLM (Auto-Failover)</h4>
+            <div class="grid-2">
+              <label class="field">
+                <span>Auto-Fallback When Primary Fails</span>
+                <select name="llm_fallback_enabled">
+                  <option value="false">Disabled</option>
+                  <option value="true">Enabled (Auto-Switch to Backup)</option>
+                </select>
+              </label>
+              <label class="field" title="Fail over quickly if primary LLM exceeds this request timeout">
+                <span>Request Timeout (Seconds, 3-60)</span>
+                <input type="number" min="3" max="60" step="1" name="llm_timeout_seconds" />
+              </label>
+            </div>
+            <label class="field">
+              <span>Fallback LLM Base URL (Gemini OpenAI-compatible, Groq, OpenAI)</span>
+              <input type="url" name="llm_fallback_base_url" placeholder="https://generativelanguage.googleapis.com/v1beta/openai/" />
+            </label>
+            <div class="grid-2">
+              <label class="field">
+                <span>Fallback Model Name</span>
+                <input type="text" name="llm_fallback_model" placeholder="gemini-2.5-flash" />
+              </label>
+              <label class="field">
+                <span>Fallback LLM API Key (Encrypted at rest)</span>
+                <input type="password" name="llm_fallback_api_key" placeholder="Leave masked to keep existing" />
+              </label>
+            </div>
+
             <label class="field">
               <span>System Prompt (AI Instructions &amp; Tone)</span>
               <textarea name="system_prompt" rows="6" required></textarea>
             </label>
             <label class="field">
-              <span>Fallback Message (Sent if LLM is unreachable)</span>
+              <span>Fallback Message (Sent if all LLMs are unreachable)</span>
               <textarea name="fallback_message" rows="2"></textarea>
             </label>
           </form>
@@ -244,7 +274,7 @@
             <div class="card-header">
               <h3>Live AI Sandbox Tester</h3>
             </div>
-            <p class="muted small">Test your current System Prompt, LLM endpoint, and active Knowledge Base without sending a live Meta message.</p>
+            <p class="muted small">Test your current System Prompt, Primary/Fallback LLM failover, and active Knowledge Base without sending a live Meta message.</p>
             <form id="test-llm-form">
               <label class="field">
                 <span>Simulated Customer Message</span>

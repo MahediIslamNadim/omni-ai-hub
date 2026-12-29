@@ -17,6 +17,7 @@ SECRET_SETTING_KEYS = {
     "whatsapp_access_token",
     "messenger_page_token",
     "llm_api_key",
+    "llm_fallback_api_key",
 }
 
 DEFAULT_SETTINGS: dict[str, str] = {
@@ -34,6 +35,11 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "llm_base_url": "http://127.0.0.1:8000/v1",
     "llm_model": "gemini-2.5-flash",
     "llm_api_key": "",
+    "llm_timeout_seconds": "20",
+    "llm_fallback_enabled": "false",
+    "llm_fallback_base_url": "",
+    "llm_fallback_model": "",
+    "llm_fallback_api_key": "",
     "llm_temperature": "0.3",
     "llm_max_tokens": "512",
     "history_window": "10",

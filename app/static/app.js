@@ -45,6 +45,7 @@ function esc(str) {
     .replace(/"/g, "&quot;");
 }
 
+/* --- Auth --- */
 async function checkAuth() {
   const st = await api("/api/auth/status");
   state.needsSetup = st.needs_setup;
@@ -102,6 +103,7 @@ document.getElementById("logout-btn").addEventListener("click", async () => {
   await checkAuth();
 });
 
+/* --- Navigation --- */
 document.querySelectorAll(".nav-item").forEach((btn) => {
   btn.addEventListener("click", () => {
     const tab = btn.dataset.tab;
@@ -116,6 +118,7 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
 
 document.getElementById("refresh-btn").addEventListener("click", () => loadAllData());
 
+/* --- Loaders --- */
 async function loadAllData() {
   await Promise.all([loadSettings(), loadStatsAndLogs(), loadKB(), loadContacts()]);
 }
@@ -173,6 +176,7 @@ async function loadStatsAndLogs() {
     .join("");
 }
 
+/* --- Quick Toggles --- */
 async function updateQuickToggle(key, checked, label) {
   await api("/api/settings", { method: "PUT", body: JSON.stringify({ [key]: checked ? "true" : "false" }) });
   showToast(`${label} ${checked ? "enabled" : "paused"}`);
@@ -181,6 +185,7 @@ document.getElementById("master-ai-toggle").addEventListener("change", (e) => up
 document.getElementById("toggle-wa").addEventListener("change", (e) => updateQuickToggle("whatsapp_enabled", e.target.checked, "WhatsApp AI"));
 document.getElementById("toggle-fb").addEventListener("change", (e) => updateQuickToggle("messenger_enabled", e.target.checked, "Messenger AI"));
 
+/* --- Save AI & Meta Settings --- */
 function collectForm(form) {
   const out = {};
   new FormData(form).forEach((v, k) => { out[k] = v; });
@@ -221,6 +226,7 @@ document.getElementById("rotate-verify-btn").addEventListener("click", async () 
   showToast("Verify Token rotated. Update it in Meta Developer Portal.");
 });
 
+/* --- Live AI Sandbox Tester --- */
 document.getElementById("test-llm-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const btn = document.getElementById("test-llm-btn");
@@ -231,8 +237,12 @@ document.getElementById("test-llm-form").addEventListener("submit", async (e) =>
   try {
     const res = await api("/api/test-llm", { method: "POST", body: JSON.stringify({ message: msg }) });
     box.classList.remove("hidden");
+    const providerLabel = res.provider_used === "fallback"
+      ? `Fallback (${res.model_used || "secondary"})`
+      : `Primary (${res.model_used || "default"})`;
     const kbNote = res.matched_kb.length ? ` | KB Used: ${res.matched_kb.join(", ")}` : "";
-    document.getElementById("test-llm-meta").textContent = `${res.latency_ms} ms | ${res.tokens_used} tokens${kbNote}`;
+    const fbNote = res.fallback_reason ? ` | Failover: ${res.fallback_reason}` : "";
+    document.getElementById("test-llm-meta").textContent = `${providerLabel} | ${res.latency_ms} ms | ${res.tokens_used} tokens${kbNote}${fbNote}`;
     document.getElementById("test-llm-reply").textContent = res.reply;
   } catch (err) {
     box.classList.remove("hidden");
@@ -244,6 +254,7 @@ document.getElementById("test-llm-form").addEventListener("submit", async (e) =>
   }
 });
 
+/* --- Knowledge Base --- */
 async function loadKB() {
   state.kbItems = await api("/api/kb");
   const list = document.getElementById("kb-list");
@@ -320,6 +331,7 @@ document.getElementById("kb-form").addEventListener("submit", async (e) => {
   showToast("Knowledge Base saved.");
 });
 
+/* --- Unified Inbox --- */
 async function loadContacts() {
   const q = document.getElementById("contact-search").value.trim();
   const p = document.getElementById("contact-platform-filter").value;
