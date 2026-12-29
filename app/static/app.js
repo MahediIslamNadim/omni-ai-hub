@@ -155,6 +155,7 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
     if (tab === "team-backups" && state.role === "admin") {
       loadUsers().catch(() => {});
       loadBackups().catch(() => {});
+      loadSecurityStatus().catch(() => {});
     }
   });
 });
@@ -177,7 +178,7 @@ function applyRolePermissions() {
 async function loadAllData() {
   const tasks = [loadStatsAndLogs(), loadKB(), loadContacts(), loadLeads()];
   if (state.role === "admin") {
-    tasks.push(loadSettings(), loadCommentRules(), loadUsers(), loadBackups());
+    tasks.push(loadSettings(), loadCommentRules(), loadUsers(), loadBackups(), loadSecurityStatus());
   }
   await Promise.all(tasks);
 }
@@ -964,6 +965,7 @@ async function loadUsers() {
         : `
           <button type="button" class="btn btn-secondary btn-sm" onclick="toggleStaffRole(${u.id}, '${u.role === "admin" ? "agent" : "admin"}')">Make ${u.role === "admin" ? "Agent" : "Admin"}</button>
           <button type="button" class="btn btn-secondary btn-sm" onclick="toggleStaffActive(${u.id}, ${u.is_active ? "false" : "true"})">${u.is_active ? "Disable" : "Enable"}</button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="revokeStaffSessions(${u.id}, '${esc(u.username)}')">Sign Out All</button>
           <button type="button" class="btn btn-ghost btn-sm" onclick="deleteStaffUser(${u.id}, '${esc(u.username)}')">Delete</button>
         `;
       return `
@@ -1115,3 +1117,66 @@ window.deleteBackupFile = async (filename) => {
     showToast(err.message);
   }
 };
+
+window.revokeStaffSessions = async (userId, username) => {
+  if (!confirm(`Sign out "${username}" from all active devices immediately?`)) return;
+  try {
+    await api(`/api/users/${userId}/revoke-sessions`, { method: "POST" });
+    await loadSecurityStatus();
+    showToast(`All active sessions revoked for ${username}.`);
+  } catch (err) {
+    showToast(err.message);
+  }
+};
+
+async function loadSecurityStatus() {
+  if (state.role !== "admin") return;
+  const pillsEl = document.getElementById("security-status-pills");
+  const tbody = document.getElementById("security-events-tbody");
+  if (!pillsEl || !tbody) return;
+  try {
+    const data = await api("/api/security/status");
+    const cookieBadge = data.cookie_secure
+      ? `<span class="badge badge-ok">Secure Cookie: ON (HTTPS)</span>`
+      : `<span class="badge">Secure Cookie: Local HTTP</span>`;
+    const metaBadge = data.meta_signature_enforced
+      ? `<span class="badge badge-ok">Meta HMAC: Enforced</span>`
+      : `<span class="badge badge-err">Meta HMAC: App Secret Missing</span>`;
+    const lockBadge = data.active_lockouts > 0
+      ? `<span class="badge badge-err">Active Lockouts: ${data.active_lockouts}</span>`
+      : `<span class="badge badge-ok">Active Lockouts: 0</span>`;
+    const maxMb = (data.webhook_max_body_bytes / (1024 * 1024)).toFixed(1);
+    pillsEl.innerHTML = [
+      cookieBadge,
+      metaBadge,
+      lockBadge,
+      `<span class="badge">Revoked Tokens: ${data.revoked_sessions_count}</span>`,
+      `<span class="badge">Login Guard: ${data.login_max_failures} tries / ${data.login_lockout_seconds}s lock</span>`,
+      `<span class="badge">Webhook Guard: ${data.webhook_rate_limit_per_min}/min · ${maxMb} MB max</span>`,
+    ].join("");
+
+    const events = data.recent_security_events || [];
+    if (!events.length) {
+      tbody.innerHTML = `<tr><td colspan="4" class="empty-state">No security events recorded yet.</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = events
+      .map(
+        (ev) => `
+        <tr>
+          <td class="muted small">${esc(ev.created_at)}</td>
+          <td><code>${esc(ev.event_type)}</code></td>
+          <td class="small">${esc(String(ev.status_code))}</td>
+          <td class="small">${esc(ev.summary)}</td>
+        </tr>`
+      )
+      .join("");
+  } catch (err) {
+    pillsEl.innerHTML = `<span class="badge badge-err">Failed to load security status</span>`;
+  }
+}
+
+const refreshSecurityBtn = document.getElementById("refresh-security-btn");
+if (refreshSecurityBtn) {
+  refreshSecurityBtn.addEventListener("click", () => loadSecurityStatus());
+}
