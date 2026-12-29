@@ -344,9 +344,10 @@ document.getElementById("test-llm-form").addEventListener("submit", async (e) =>
     const providerLabel = res.provider_used === "fallback"
       ? `Fallback (${res.model_used || "secondary"})`
       : `Primary (${res.model_used || "default"})`;
+    const routeNote = res.route_used ? ` | Route: ${res.route_used}` : "";
     const kbNote = res.matched_kb.length ? ` | KB Used: ${res.matched_kb.join(", ")}` : "";
     const fbNote = res.fallback_reason ? ` | Failover: ${res.fallback_reason}` : "";
-    document.getElementById("test-llm-meta").textContent = `${providerLabel} | ${res.latency_ms} ms | ${res.tokens_used} tokens${kbNote}${fbNote}`;
+    document.getElementById("test-llm-meta").textContent = `${providerLabel}${routeNote} | ${res.latency_ms} ms | ${res.tokens_used} tokens${kbNote}${fbNote}`;
     document.getElementById("test-llm-reply").textContent = res.reply;
   } catch (err) {
     box.classList.remove("hidden");
