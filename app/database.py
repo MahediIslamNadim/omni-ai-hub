@@ -38,7 +38,7 @@ DEFAULT_SETTINGS: dict[str, str] = {
     ),
     "fallback_message": "ধন্যবাদ আপনার মেসেজের জন্য। আমাদের একজন প্রতিনিধি খুব শীঘ্রই আপনার সাথে যোগাযোগ করবেন।",
     "llm_base_url": "http://127.0.0.1:8000/v1",
-    "llm_model": "gemini-2.5-flash",
+    "llm_model": "gemini-3.5-flash-lite",
     "llm_api_key": "",
     "llm_timeout_seconds": "20",
     "llm_fallback_enabled": "false",
@@ -92,7 +92,7 @@ DEFAULT_SETTINGS: dict[str, str] = {
 }
 
 VALID_USER_ROLES = {"admin", "agent"}
-VALID_LEAD_TYPES = {"order", "lead"}
+VALID_LEAD_TYPES = {"order", "appointment", "lead"}
 VALID_LEAD_STATUSES = {"new", "confirmed", "completed", "cancelled"}
 
 
@@ -223,7 +223,7 @@ class Database:
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     contact_id INTEGER REFERENCES contacts(id) ON DELETE SET NULL,
                     platform TEXT NOT NULL CHECK(platform IN ('whatsapp', 'messenger', 'manual')),
-                    lead_type TEXT NOT NULL CHECK(lead_type IN ('order', 'lead')) DEFAULT 'lead',
+                    lead_type TEXT NOT NULL CHECK(lead_type IN ('order', 'appointment', 'lead')) DEFAULT 'lead',
                     customer_name TEXT NOT NULL DEFAULT '',
                     phone TEXT NOT NULL DEFAULT '',
                     address TEXT NOT NULL DEFAULT '',
@@ -331,6 +331,35 @@ class Database:
             if "notes" not in contact_cols:
                 conn.execute(
                     "ALTER TABLE contacts ADD COLUMN notes TEXT NOT NULL DEFAULT ''"
+                )
+
+            leads_sql_row = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'leads'"
+            ).fetchone()
+            if leads_sql_row and "'appointment'" not in (leads_sql_row["sql"] or ""):
+                conn.executescript(
+                    """
+                    CREATE TABLE leads_v17 (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        contact_id INTEGER REFERENCES contacts(id) ON DELETE SET NULL,
+                        platform TEXT NOT NULL CHECK(platform IN ('whatsapp', 'messenger', 'manual')),
+                        lead_type TEXT NOT NULL CHECK(lead_type IN ('order', 'appointment', 'lead')) DEFAULT 'lead',
+                        customer_name TEXT NOT NULL DEFAULT '',
+                        phone TEXT NOT NULL DEFAULT '',
+                        address TEXT NOT NULL DEFAULT '',
+                        product TEXT NOT NULL DEFAULT '',
+                        notes TEXT NOT NULL DEFAULT '',
+                        status TEXT NOT NULL CHECK(status IN ('new', 'confirmed', 'completed', 'cancelled')) DEFAULT 'new',
+                        source_msg_id TEXT,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
+                    INSERT INTO leads_v17 SELECT * FROM leads;
+                    DROP TABLE leads;
+                    ALTER TABLE leads_v17 RENAME TO leads;
+                    CREATE INDEX IF NOT EXISTS idx_leads_status_time ON leads(status, created_at DESC);
+                    CREATE INDEX IF NOT EXISTS idx_leads_contact ON leads(contact_id);
+                    """
                 )
 
             now = utc_now()
@@ -594,6 +623,8 @@ class Database:
                 if is_secret:
                     if str_val == SECRET_MASK:
                         continue
+                    if "•" in str_val:
+                        str_val = str_val.strip("•").strip()
                     stored = encrypt_secret(str_val) if str_val else ""
                 else:
                     stored = str_val
@@ -976,7 +1007,7 @@ class Database:
                 ).fetchone()
 
             if existing:
-                merged_type = "order" if (existing["lead_type"] == "order" or safe_type == "order") else "lead"
+                merged_type = "appointment" if ("appointment" in (existing["lead_type"], safe_type)) else ("order" if ("order" in (existing["lead_type"], safe_type)) else "lead")
                 merged_name = customer_name.strip() or existing["customer_name"]
                 merged_phone = phone.strip() or existing["phone"]
                 merged_address = address.strip() or existing["address"]
