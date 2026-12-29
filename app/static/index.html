@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OmniAI Hub — Business AI Control Panel</title>
+  <title>OmniAI Hub — Messaging Console</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -13,7 +13,7 @@
         <div class="brand-badge">OA</div>
         <div>
           <h1>OmniAI Hub</h1>
-          <p class="muted" id="auth-subtitle">Sign in to manage your WhatsApp &amp; Messenger AI</p>
+          <p class="muted" id="auth-subtitle">Sign in to your messaging workspace</p>
         </div>
       </div>
       <form id="auth-form" autocomplete="on">
@@ -37,7 +37,7 @@
         <div class="brand-badge">OA</div>
         <div>
           <div class="brand-title" id="sidebar-biz-name">OmniAI Hub</div>
-          <div class="brand-sub">Production Control</div>
+          <div class="brand-sub">Messaging Console</div>
         </div>
       </div>
 
@@ -46,7 +46,7 @@
         <button class="nav-item" data-tab="inbox">Unified Inbox <span id="inbox-unread-badge" class="nav-badge hidden">0</span></button>
         <button class="nav-item" data-tab="leads">Orders &amp; Leads <span id="leads-unread-badge" class="nav-badge hidden">0</span></button>
         <button class="nav-item" data-tab="comments" data-admin-only="true">Comment-to-DM</button>
-        <button class="nav-item" data-tab="ai-studio" data-admin-only="true">AI &amp; Prompt Studio</button>
+        <button class="nav-item" data-tab="ai-studio" data-admin-only="true">Automation &amp; Models</button>
         <button class="nav-item" data-tab="kb">Knowledge Base</button>
         <button class="nav-item" data-tab="channels" data-admin-only="true">Meta Channels</button>
         <button class="nav-item" data-tab="team-backups" data-admin-only="true">Team &amp; Backups</button>
@@ -66,7 +66,7 @@
       <header class="topbar">
         <div>
           <h2 id="page-title">Overview</h2>
-          <p class="muted" id="page-desc">Real-time control over WhatsApp Business &amp; Facebook Messenger AI</p>
+          <p class="muted" id="page-desc">WhatsApp Business and Facebook Messenger inbox, replies, and activity</p>
         </div>
         <div class="topbar-actions">
           <div id="ws-status-pill" class="ws-pill" title="Real-Time WebSocket Inbox Connection">
@@ -163,7 +163,7 @@
           <div class="card-header">
             <div>
               <h3>Analytics &amp; LLM Telemetry</h3>
-              <div class="muted small">Multi-day message trends, token consumption, Smart Model Routing &amp; failover health</div>
+              <div class="muted small">Daily message volume, token usage, model routing, and failover stats</div>
             </div>
             <div class="analytics-controls">
               <select id="analytics-days-select" class="input-sm" aria-label="Analytics range">
@@ -271,30 +271,30 @@
                   <button id="thread-handoff-btn" class="btn btn-secondary btn-sm">Pause AI (Take Over)</button>
                 </div>
               </div>
-              <div class="contact-tags-bar" style="display:flex;align-items:center;gap:8px;padding:8px 14px;border-bottom:1px solid rgba(148,163,184,.2);flex-wrap:wrap;">
-                <span class="muted small" style="font-weight:600;">CRM Tags:</span>
-                <input type="text" id="contact-tags-input" placeholder="vip, pending, repeat (comma-separated)" style="flex:1;min-width:160px;padding:5px 8px;font-size:12px;" />
+              <div class="contact-tags-bar">
+                <span class="bar-label">Tags</span>
+                <input type="text" id="contact-tags-input" placeholder="vip, pending, repeat (comma-separated)" />
                 <button type="button" id="save-contact-tags-btn" class="btn btn-secondary btn-sm">Save Tags</button>
               </div>
               <div class="contact-notes-bar">
-                <span class="muted small" style="font-weight:600;">Internal Note:</span>
+                <span class="bar-label">Internal Note</span>
                 <input type="text" id="contact-notes-input" placeholder="Private staff note (delivery preference, payment status, follow-up...)" maxlength="2000" />
                 <button type="button" id="save-contact-notes-btn" class="btn btn-secondary btn-sm">Save Note</button>
               </div>
               <div id="thread-messages" class="thread-messages"></div>
-              <div id="quick-replies-bar" style="padding:8px 14px;border-top:1px solid rgba(148,163,184,.2);background:rgba(15,23,42,.25);">
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
-                  <span class="muted small">Quick Replies (type <code>/shortcut</code> or click):</span>
+              <div id="quick-replies-bar" class="quick-replies-bar">
+                <div class="quick-replies-head">
+                  <span class="muted small">Quick Replies (type <code>/shortcut</code> or click)</span>
                   <button type="button" id="toggle-canned-mgr-btn" data-admin-only="true" class="btn btn-secondary btn-sm">+ Manage</button>
                 </div>
-                <div id="quick-replies-chips" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
-                <form id="canned-reply-form" class="hidden" data-admin-only="true" style="margin-top:8px;padding-top:8px;border-top:1px dashed rgba(148,163,184,.25);display:grid;gap:6px;">
+                <div id="quick-replies-chips" class="quick-replies-chips"></div>
+                <form id="canned-reply-form" class="canned-reply-form hidden" data-admin-only="true">
                   <div class="grid-2" style="gap:6px;">
-                    <input type="text" id="canned-shortcut" placeholder="Shortcut (e.g. price)" required style="padding:6px 8px;font-size:12px;" />
-                    <input type="text" id="canned-title" placeholder="Title (e.g. Delivery Info)" required style="padding:6px 8px;font-size:12px;" />
+                    <input type="text" id="canned-shortcut" placeholder="Shortcut (e.g. price)" required />
+                    <input type="text" id="canned-title" placeholder="Title (e.g. Delivery Info)" required />
                   </div>
                   <div style="display:flex;gap:6px;">
-                    <input type="text" id="canned-content" placeholder="Reply text (supports {name})" required style="flex:1;padding:6px 8px;font-size:12px;" />
+                    <input type="text" id="canned-content" placeholder="Reply text (supports {name})" required style="flex:1;" />
                     <button type="submit" class="btn btn-primary btn-sm">Add</button>
                   </div>
                 </form>
@@ -408,7 +408,7 @@
         <div class="two-col">
           <form id="ai-settings-form" class="card">
             <div class="card-header">
-              <h3>LLM Provider &amp; Persona Configuration</h3>
+              <h3>Model &amp; Reply Configuration</h3>
               <button type="submit" class="btn btn-primary btn-sm">Save AI Settings</button>
             </div>
             <label class="field">
@@ -654,9 +654,9 @@
 
           <div class="card">
             <div class="card-header">
-              <h3>Live AI Pipeline Simulator</h3>
+              <h3>Message Simulator</h3>
             </div>
-            <p class="muted small">Simulate the full production pipeline (Business Hours, Auto-Handoff, Lead Capture, KB Retrieval &amp; Primary/Fallback LLM) with zero Meta API calls or DB pollution.</p>
+            <p class="muted small">Test business hours, handoff rules, lead extraction, knowledge base matching, and model replies without sending messages or modifying data.</p>
             <form id="test-llm-form">
               <label class="field">
                 <span>Simulated Customer Message</span>
