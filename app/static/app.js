@@ -158,6 +158,7 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
       loadUsers().catch(() => {});
       loadBackups().catch(() => {});
       loadSecurityStatus().catch(() => {});
+      loadMaintenanceStatus().catch(() => {});
     }
   });
 });
@@ -180,7 +181,7 @@ function applyRolePermissions() {
 async function loadAllData() {
   const tasks = [loadStatsAndLogs(), loadAnalytics(), loadKB(), loadContacts(), loadLeads(), loadCannedReplies()];
   if (state.role === "admin") {
-    tasks.push(loadSettings(), loadCommentRules(), loadUsers(), loadBackups(), loadSecurityStatus());
+    tasks.push(loadSettings(), loadCommentRules(), loadUsers(), loadBackups(), loadSecurityStatus(), loadMaintenanceStatus());
   }
   await Promise.all(tasks);
 }
@@ -379,7 +380,8 @@ async function runAISimulation(runLlm) {
     if (!runLlm || !res.llm) {
       document.getElementById("test-llm-meta").textContent = `Dry-Run Only (0 tokens)${kbNote}`;
       document.getElementById("test-llm-reply").textContent = res.lead_extracted
-        ? `Extracted Lead:\n${JSON.stringify(res.lead_extracted, null, 2)}`
+        ? `Extracted Lead:
+${JSON.stringify(res.lead_extracted, null, 2)}`
         : "Pipeline rules evaluated. Click 'Run Full Simulation' to also generate an LLM reply.";
     } else if (res.llm.skipped) {
       document.getElementById("test-llm-meta").textContent = `LLM Skipped: ${res.llm.skipped_reason}${kbNote}`;
@@ -750,6 +752,8 @@ async function loadThread(contactId) {
   document.getElementById("thread-meta").textContent = `${data.contact.platform.toUpperCase()} • ID: ${data.contact.external_id}`;
   const tagsInput = document.getElementById("contact-tags-input");
   if (tagsInput) tagsInput.value = data.contact.tags || "";
+  const notesInput = document.getElementById("contact-notes-input");
+  if (notesInput) notesInput.value = data.contact.notes || "";
   const btn = document.getElementById("thread-handoff-btn");
   btn.textContent = data.contact.ai_paused ? "Resume AI Auto-Reply" : "Pause AI (Take Over)";
   btn.className = data.contact.ai_paused ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm";
@@ -760,10 +764,14 @@ async function loadThread(contactId) {
       const cls = m.direction === "inbound" ? "msg-in" : m.sender_type === "human" ? "msg-human" : "msg-ai";
       const label = m.direction === "inbound" ? "Customer" : m.sender_type === "human" ? "Human Agent" : "AI";
       const err = m.status === "failed" ? ` • FAILED: ${esc(m.error_detail)}` : "";
+      const retryBtn =
+        m.direction === "outbound" && m.status === "failed"
+          ? ` <button type="button" class="btn-retry-inline" onclick="retryFailedMessage(${m.id})">Retry Send</button>`
+          : "";
       return `
         <div class="msg-bubble ${cls}" data-msg-id="${m.id}">
           <div>${esc(m.content)}</div>
-          <div class="msg-meta">${label} &middot; ${esc(m.created_at)}${err}</div>
+          <div class="msg-meta">${label} &middot; ${esc(m.created_at)}${err}${retryBtn}</div>
         </div>`;
     })
     .join("");
@@ -982,6 +990,12 @@ function handleRealtimeEvent(evt) {
       appendMessageToOpenThread(msg);
     }
     loadContacts().catch(() => {});
+    loadStatsAndLogs().catch(() => {});
+  } else if (evt.type === "message_updated") {
+    const cid = data.contact_id;
+    if (inboxActive && state.selectedContactId === cid) {
+      loadThread(cid).catch(() => {});
+    }
     loadStatsAndLogs().catch(() => {});
   } else if (evt.type === "handoff_triggered") {
     playNotificationSound("alert");
@@ -1450,6 +1464,111 @@ if (cannedReplyForm) {
       showToast("Quick reply saved.");
     } catch (err) {
       showToast(err.message);
+    }
+  });
+}
+
+
+/* --- Internal Contact Notes, Chat Transcript Export, Failed Retry & DB Maintenance (v1.14.0) --- */
+const saveContactNotesBtn = document.getElementById("save-contact-notes-btn");
+if (saveContactNotesBtn) {
+  saveContactNotesBtn.addEventListener("click", async () => {
+    if (!state.selectedContactId) return;
+    const notes = (document.getElementById("contact-notes-input")?.value || "").trim();
+    try {
+      const updated = await api(`/api/contacts/${state.selectedContactId}/notes`, {
+        method: "PATCH",
+        body: JSON.stringify({ notes }),
+      });
+      state.selectedContact = updated;
+      document.getElementById("contact-notes-input").value = updated.notes || "";
+      showToast("Internal staff note saved.");
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+}
+
+const threadExportBtn = document.getElementById("thread-export-btn");
+if (threadExportBtn) {
+  threadExportBtn.addEventListener("click", () => {
+    if (!state.selectedContactId) return;
+    window.location.href = `/api/contacts/${state.selectedContactId}/export?format=txt`;
+  });
+}
+
+window.retryFailedMessage = async (messageId) => {
+  try {
+    await api(`/api/messages/${messageId}/retry`, { method: "POST" });
+    showToast(`Message #${messageId} resent successfully!`);
+    if (state.selectedContactId) await loadThread(state.selectedContactId);
+    await loadStatsAndLogs();
+  } catch (err) {
+    showToast(err.message);
+    if (state.selectedContactId) await loadThread(state.selectedContactId);
+  }
+};
+
+async function loadMaintenanceStatus() {
+  if (state.role !== "admin") return;
+  const pillsEl = document.getElementById("maintenance-pills");
+  if (!pillsEl) return;
+  try {
+    const data = await api("/api/maintenance/status");
+    const c = data.table_counts || {};
+    pillsEl.innerHTML = [
+      `<span class="badge badge-ok">DB: ${formatBytes(data.db_size_bytes)}</span>`,
+      `<span class="badge">WAL: ${formatBytes(data.wal_size_bytes)}</span>`,
+      `<span class="badge">Contacts: ${c.contacts ?? 0}</span>`,
+      `<span class="badge">Messages: ${c.messages ?? 0}</span>`,
+      `<span class="badge ${(c.failed_messages ?? 0) > 0 ? "badge-err" : "badge-ok"}">Failed Msgs: ${c.failed_messages ?? 0}</span>`,
+      `<span class="badge">Webhook Logs: ${c.webhook_logs ?? 0}</span>`,
+      `<span class="badge">LLM Logs: ${c.llm_usage_logs ?? 0}</span>`,
+      `<span class="badge">Revoked Tokens: ${c.revoked_tokens ?? 0}</span>`,
+    ].join("");
+  } catch (err) {
+    pillsEl.innerHTML = `<span class="badge badge-err">Failed to load storage stats</span>`;
+  }
+}
+
+const refreshMaintenanceBtn = document.getElementById("refresh-maintenance-btn");
+if (refreshMaintenanceBtn) {
+  refreshMaintenanceBtn.addEventListener("click", () => loadMaintenanceStatus());
+}
+
+const maintenanceForm = document.getElementById("maintenance-cleanup-form");
+if (maintenanceForm) {
+  maintenanceForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById("run-maintenance-btn");
+    const whDays = parseInt(document.getElementById("maint-webhook-days")?.value || "30", 10);
+    const llmDays = parseInt(document.getElementById("maint-llm-days")?.value || "90", 10);
+    const walCheckpoint = Boolean(document.getElementById("maint-wal-checkpoint")?.checked);
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Cleaning...";
+    }
+    try {
+      const res = await api("/api/maintenance/cleanup", {
+        method: "POST",
+        body: JSON.stringify({
+          webhook_logs_days: whDays,
+          llm_logs_days: llmDays,
+          prune_revoked_tokens: true,
+          wal_checkpoint: walCheckpoint,
+        }),
+      });
+      await loadMaintenanceStatus();
+      showToast(
+        `Cleanup done: ${res.deleted_webhook_logs} webhook logs, ${res.deleted_llm_logs} LLM logs, ${res.deleted_revoked_tokens} expired tokens pruned.`
+      );
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "Run Cleanup";
+      }
     }
   });
 }
