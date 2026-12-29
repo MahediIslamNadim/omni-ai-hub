@@ -6,7 +6,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from app import business_hours, handoff, lead_extractor, llm_client, meta_client, telegram_client
+from app import business_hours, etiquette, handoff, lead_extractor, llm_client, message_formatter, meta_client, telegram_client
 from app.database import Database
 
 if TYPE_CHECKING:
@@ -593,11 +593,14 @@ async def dispatch_ai_reply(
     model_used = ""
 
     try:
-        llm_settings = settings
+        llm_settings = dict(settings)
+        base_prompt = (llm_settings.get("system_prompt") or "").strip()
+        if base_prompt and "সালাম" not in base_prompt and "salam" not in base_prompt.lower():
+            base_prompt = f"{base_prompt}\n\n{etiquette.MUSLIM_ADAB_SYSTEM_NOTE}".strip()
         if schedule.prompt_note:
-            llm_settings = dict(settings)
-            base_prompt = (llm_settings.get("system_prompt") or "").strip()
-            llm_settings["system_prompt"] = f"{base_prompt}\n\n{schedule.prompt_note}".strip()
+            base_prompt = f"{base_prompt}\n\n{schedule.prompt_note}".strip()
+        llm_settings["system_prompt"] = base_prompt
+
         llm_kwargs: dict[str, Any] = {
             "settings": llm_settings,
             "kb_entries": kb_entries,
@@ -607,7 +610,9 @@ async def dispatch_ai_reply(
         if media_items:
             llm_kwargs["media_items"] = media_items
         llm_res = await llm_client.generate_ai_reply(**llm_kwargs)
-        reply_text = llm_res.reply_text
+        reply_text = message_formatter.format_for_platform(llm_res.reply_text, item.platform)
+        if etiquette.contains_salam(item.text):
+            reply_text = etiquette.ensure_salam_prefix(item.text, reply_text)
         tokens_used = llm_res.tokens_used
         latency_ms = llm_res.latency_ms
         provider_used = llm_res.provider_used
@@ -666,21 +671,28 @@ async def dispatch_ai_reply(
             db.add_webhook_log(item.platform, "llm_error", 500, llm_error)
             return
 
+    reply_text = message_formatter.format_for_platform(reply_text, item.platform)
+    reply_chunks = message_formatter.split_message_chunks(reply_text, item.platform) or [reply_text]
+
     try:
-        if item.platform == "whatsapp":
-            sent_ids = await meta_client.send_whatsapp_text(
-                phone_number_id=settings.get("whatsapp_phone_number_id", ""),
-                access_token=settings.get("whatsapp_access_token", ""),
-                recipient_phone=item.sender_id,
-                text=reply_text,
-                reply_to_msg_id=item.external_msg_id or None,
-            )
-        else:
-            sent_ids = await meta_client.send_messenger_text(
-                page_access_token=settings.get("messenger_page_token", ""),
-                recipient_psid=item.sender_id,
-                text=reply_text,
-            )
+        sent_ids: list[str] = []
+        for chunk_idx, chunk in enumerate(reply_chunks):
+            if item.platform == "whatsapp":
+                chunk_ids = await meta_client.send_whatsapp_text(
+                    phone_number_id=settings.get("whatsapp_phone_number_id", ""),
+                    access_token=settings.get("whatsapp_access_token", ""),
+                    recipient_phone=item.sender_id,
+                    text=chunk,
+                    reply_to_msg_id=(item.external_msg_id or None) if chunk_idx == 0 else None,
+                )
+            else:
+                chunk_ids = await meta_client.send_messenger_text(
+                    page_access_token=settings.get("messenger_page_token", ""),
+                    recipient_psid=item.sender_id,
+                    text=chunk,
+                )
+            if chunk_ids:
+                sent_ids.extend(chunk_ids)
 
         sent_msg = db.record_message(
             contact_id=contact["id"],
