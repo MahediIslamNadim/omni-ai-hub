@@ -42,15 +42,67 @@
       </div>
 
       <nav class="nav-list">
-        <button class="nav-item active" data-tab="overview">Overview</button>
-        <button class="nav-item" data-tab="inbox">Unified Inbox <span id="inbox-unread-badge" class="nav-badge hidden">0</span></button>
-        <button class="nav-item" data-tab="leads">Orders &amp; Leads <span id="leads-unread-badge" class="nav-badge hidden">0</span></button>
-        <button class="nav-item" data-tab="comments" data-admin-only="true">Comment-to-DM</button>
-        <button class="nav-item" data-tab="ai-studio" data-admin-only="true">Automation &amp; Models</button>
-        <button class="nav-item" data-tab="model-chat" data-admin-only="true">Model Test Chat</button>
-        <button class="nav-item" data-tab="kb">Knowledge Base</button>
-        <button class="nav-item" data-tab="channels" data-admin-only="true">Meta Channels</button>
-        <button class="nav-item" data-tab="team-backups" data-admin-only="true">Team &amp; Backups</button>
+        <div class="nav-section-label">Workspace</div>
+        <button class="nav-item active" data-tab="overview">
+          <span class="nav-item-main">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+            <span>Overview</span>
+          </span>
+        </button>
+        <button class="nav-item" data-tab="inbox">
+          <span class="nav-item-main">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+            <span>Unified Inbox</span>
+          </span>
+          <span id="inbox-unread-badge" class="nav-badge hidden">0</span>
+        </button>
+        <button class="nav-item" data-tab="leads">
+          <span class="nav-item-main">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M9 12h6"/><path d="M9 16h4"/></svg>
+            <span>Orders &amp; Leads</span>
+          </span>
+          <span id="leads-unread-badge" class="nav-badge hidden">0</span>
+        </button>
+
+        <div class="nav-section-label">AI &amp; Knowledge</div>
+        <button class="nav-item" data-tab="comments" data-admin-only="true">
+          <span class="nav-item-main">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/><path d="M8 12h.01"/><path d="M12 12h.01"/><path d="M16 12h.01"/></svg>
+            <span>Comment-to-DM</span>
+          </span>
+        </button>
+        <button class="nav-item" data-tab="ai-studio" data-admin-only="true">
+          <span class="nav-item-main">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v3"/><path d="M12 18v3"/><path d="M3 12h3"/><path d="M18 12h3"/><path d="m5.6 5.6 2.1 2.1"/><path d="m16.3 16.3 2.1 2.1"/><path d="m18.4 5.6-2.1 2.1"/><path d="m7.7 16.3-2.1 2.1"/><circle cx="12" cy="12" r="3"/></svg>
+            <span>Automation &amp; Models</span>
+          </span>
+        </button>
+        <button class="nav-item" data-tab="model-chat" data-admin-only="true">
+          <span class="nav-item-main">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="8" width="18" height="12" rx="2"/><path d="M12 8V4H8"/><path d="M9 14h.01"/><path d="M15 14h.01"/></svg>
+            <span>Model Test Chat</span>
+          </span>
+        </button>
+        <button class="nav-item" data-tab="kb">
+          <span class="nav-item-main">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
+            <span>Knowledge Base</span>
+          </span>
+        </button>
+
+        <div class="nav-section-label" data-admin-only="true">System</div>
+        <button class="nav-item" data-tab="channels" data-admin-only="true">
+          <span class="nav-item-main">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
+            <span>Meta Channels</span>
+          </span>
+        </button>
+        <button class="nav-item" data-tab="team-backups" data-admin-only="true">
+          <span class="nav-item-main">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="m9 12 2 2 4-4"/></svg>
+            <span>Team &amp; Backups</span>
+          </span>
+        </button>
       </nav>
 
       <div class="sidebar-footer">
@@ -412,7 +464,7 @@
             <div class="card-header">
               <h3>Model &amp; Reply Configuration</h3>
               <div style="display:flex;gap:8px;align-items:center;">
-                <button type="button" id="load-clinic-preset-btn" class="btn btn-secondary btn-sm" title="Load starter Bengali prompt, KB &amp; Comment-to-DM rule for Katkhal Device Cosmetic Circumcision Center">Load Clinic Setup</button>
+                <button type="button" id="load-clinic-preset-btn" class="btn btn-clinic btn-sm" title="Load starter Bengali prompt, KB &amp; Comment-to-DM rule for Katkhal Device Cosmetic Circumcision Center">Load Clinic Setup</button>
                 <button type="submit" class="btn btn-primary btn-sm">Save AI Settings</button>
               </div>
             </div>
