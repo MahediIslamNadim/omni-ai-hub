@@ -59,3 +59,9 @@ sudo systemctl restart omni-ai-hub
 ```bash
 venv/bin/pytest -v
 ```
+
+### Production Security & Session Hardening (v1.11.0)
+- **Login Brute-Force Protection (`app/rate_limiter.py`)**: Memory-bounded sliding-window lockout per `(IP, username)` and per IP (`OMNI_LOGIN_MAX_FAILURES=5`, `OMNI_LOGIN_LOCKOUT_SECONDS=300`) returning HTTP `429` with `Retry-After` and trusting `X-Forwarded-For` / `X-Real-IP` only from loopback reverse proxies (Nginx).
+- **Server-Side Session Revocation & Versioning**: Logout immediately revokes the session `jti` in SQLite (`revoked_tokens`), while password resets, role changes, deactivation, or Admin **Sign Out All** (`POST /api/users/{id}/revoke-sessions`) bump `session_version` to invalidate all active cookies across devices.
+- **Webhook DoS & Payload Size Guards**: Per-IP webhook rate limiting (`OMNI_WEBHOOK_RATE_LIMIT=180`/min) and request body size cap (`OMNI_MAX_WEBHOOK_BODY_BYTES=2097152`, 2 MB) returning `429` / `413` before JSON parsing.
+- **HTTP Security Headers & Audit Panel**: Automatic `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, `Content-Security-Policy`, `Cache-Control: no-store` on `/api/*`, optional `HSTS` when `OMNI_COOKIE_SECURE=true`, plus a live **Security & Session Hardening** panel in **Team & Backups** (`GET /api/security/status`).
