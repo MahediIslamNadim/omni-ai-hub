@@ -416,6 +416,20 @@
               <span>Business Name</span>
               <input type="text" name="business_name" required />
             </label>
+            <div id="llm-preset-bar" class="llm-preset-bar">
+              <div class="llm-preset-head">
+                <span class="llm-preset-title">Quick Provider Presets</span>
+                <select id="llm-preset-slot" class="llm-preset-slot" aria-label="Target model slot">
+                  <option value="primary">Apply to: Primary (Text)</option>
+                  <option value="fallback">Apply to: Fallback</option>
+                  <option value="vision">Apply to: Vision / Image</option>
+                  <option value="audio">Apply to: Audio / Voice</option>
+                  <option value="video">Apply to: Video</option>
+                </select>
+              </div>
+              <div id="llm-preset-buttons" class="llm-preset-buttons"></div>
+              <div id="llm-preset-hint" class="muted small">Click a provider to auto-fill its verified OpenAI-compatible Base URL and model name.</div>
+            </div>
             <label class="field">
               <span>Primary LLM Base URL (OpenAI-compatible: freellmapi, Gemini, OpenAI, Groq)</span>
               <input type="url" name="llm_base_url" placeholder="http://127.0.0.1:8000/v1" required />
@@ -685,6 +699,7 @@
               <select id="model-chat-target"></select>
             </div>
             <div class="model-chat-toolbar-actions">
+              <button type="button" id="model-chat-health-btn" class="btn btn-secondary btn-sm">Check All Models</button>
               <button type="button" id="model-chat-ping-btn" class="btn btn-secondary btn-sm">Ping Test</button>
               <button type="button" id="model-chat-clear-btn" class="btn btn-ghost btn-sm">Clear Chat</button>
             </div>
@@ -701,6 +716,8 @@
             </label>
             <span id="model-chat-status" class="muted small">Ready to test your configured models.</span>
           </div>
+
+          <div id="model-health-results" class="model-health-grid hidden"></div>
 
           <div id="model-chat-messages" class="model-chat-messages">
             <div class="empty-state full-center">Send a message or click Ping Test to verify if your AI model responds properly.</div>

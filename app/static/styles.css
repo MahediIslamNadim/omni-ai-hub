@@ -1181,3 +1181,112 @@ input[readonly] {
     grid-template-columns: 1fr;
   }
 }
+
+/* Quick LLM Provider Presets & Parallel Health Diagnostics */
+.llm-preset-bar {
+  background: var(--surface-hover);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.llm-preset-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.llm-preset-title {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+.llm-preset-slot {
+  width: auto !important;
+  min-width: 190px;
+  padding: 4px 10px !important;
+  font-size: 0.8rem !important;
+}
+.llm-preset-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.llm-preset-btn {
+  padding: 5px 10px;
+  font-size: 0.78rem;
+  font-weight: 500;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.llm-preset-btn:hover {
+  border-color: var(--primary);
+  background: var(--surface-hover);
+}
+.model-health-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+  padding: 12px 14px;
+  background: var(--surface-hover);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.model-health-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.8rem;
+}
+.model-health-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.model-health-name {
+  font-weight: 600;
+  color: var(--ink);
+}
+.health-badge {
+  font-size: 0.7rem;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+.health-badge-ok {
+  background: #dcfce7;
+  color: #166534;
+}
+.health-badge-error {
+  background: #fee2e2;
+  color: #991b1b;
+}
+.health-badge-muted {
+  background: var(--surface-hover);
+  color: var(--muted);
+  border: 1px solid var(--border);
+}
+.model-health-meta {
+  color: var(--muted);
+  font-size: 0.74rem;
+  word-break: break-all;
+}
+.model-health-error {
+  color: var(--danger);
+  font-size: 0.75rem;
+  line-height: 1.35;
+  word-break: break-word;
+}
