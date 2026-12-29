@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import logging
 import secrets
 import sqlite3
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -135,6 +137,17 @@ class ContactTagsPayload(BaseModel):
     tags: str = Field(default="", max_length=320)
 
 
+class ContactNotesPayload(BaseModel):
+    notes: str = Field(default="", max_length=2000)
+
+
+class MaintenanceCleanupPayload(BaseModel):
+    webhook_logs_days: int = Field(default=30, ge=1, le=3650)
+    llm_logs_days: int = Field(default=90, ge=1, le=3650)
+    prune_revoked_tokens: bool = True
+    wal_checkpoint: bool = True
+
+
 class SimulateAIPayload(BaseModel):
     message: str = Field(..., min_length=1, max_length=2000)
     platform: str = Field(default="whatsapp")
@@ -171,7 +184,7 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
     )
     webhook_limiter = SlidingWindowRateLimiter()
 
-    app = FastAPI(title="OmniAI Hub", version="1.13.0", lifespan=lifespan)
+    app = FastAPI(title="OmniAI Hub", version="1.14.0", lifespan=lifespan)
     app.state.db = db
     app.state.debouncer = debouncer
     app.state.realtime = realtime
@@ -1398,6 +1411,181 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
             f"Admin {admin['usr']} deleted backup {filename}",
         )
         return {"deleted": True}
+
+    # --- Internal Contact Notes, Chat Transcript Export, Failed Retry & DB Maintenance (v1.14.0) ---
+
+    @app.patch("/api/contacts/{contact_id}/notes")
+    async def api_update_contact_notes(
+        contact_id: int,
+        body: ContactNotesPayload,
+        _: dict = Depends(require_user),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        updated = repo.update_contact_notes(contact_id, body.notes)
+        if not updated:
+            raise HTTPException(status_code=404, detail="Contact not found.")
+        return updated
+
+    @app.get("/api/contacts/{contact_id}/export")
+    async def api_export_contact_transcript(
+        contact_id: int,
+        format: str = Query(default="txt", pattern="^(txt|json)$"),
+        _: dict = Depends(require_user),
+        repo: Database = Depends(get_db),
+    ) -> Response:
+        contact = repo.get_contact(contact_id)
+        if not contact:
+            raise HTTPException(status_code=404, detail="Contact not found.")
+        messages = repo.get_contact_messages(contact_id, limit=5000)
+        safe_id = "".join(ch for ch in str(contact.get("external_id", contact_id)) if ch.isalnum() or ch in ("-", "_"))[:40] or str(contact_id)
+
+        if format == "json":
+            payload = {
+                "exported_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "contact": contact,
+                "messages": messages,
+            }
+            return Response(
+                content=json.dumps(payload, ensure_ascii=False, indent=2),
+                media_type="application/json; charset=utf-8",
+                headers={
+                    "Content-Disposition": f'attachment; filename="omni-chat-{contact["platform"]}-{safe_id}.json"'
+                },
+            )
+
+        lines = [
+            f"OmniAI Hub Conversation Transcript",
+            f"Customer: {contact.get('display_name') or contact.get('external_id')}",
+            f"Platform: {contact.get('platform', '').upper()} | External ID: {contact.get('external_id', '')}",
+            f"CRM Tags: {contact.get('tags') or '-'}",
+            f"Internal Notes: {contact.get('notes') or '-'}",
+            f"AI Paused (Human Takeover): {'Yes' if contact.get('ai_paused') else 'No'}",
+            f"Exported (UTC): {datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}",
+            "=" * 64,
+            "",
+        ]
+        for m in messages:
+            sender = (
+                "Customer"
+                if m.get("direction") == "inbound"
+                else "Human Agent"
+                if m.get("sender_type") == "human"
+                else "AI"
+            )
+            status_suffix = f" [FAILED: {m.get('error_detail')}]" if m.get("status") == "failed" else ""
+            lines.append(f"[{m.get('created_at', '')}] {sender}{status_suffix}:")
+            lines.append(str(m.get("content", "")))
+            lines.append("")
+
+        return Response(
+            content="\n".join(lines),
+            media_type="text/plain; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="omni-chat-{contact["platform"]}-{safe_id}.txt"'
+            },
+        )
+
+    @app.get("/api/messages/failed")
+    async def api_list_failed_messages(
+        limit: int = Query(default=50, ge=1, le=200),
+        _: dict = Depends(require_user),
+        repo: Database = Depends(get_db),
+    ) -> list[dict[str, Any]]:
+        return repo.list_failed_messages(limit=limit)
+
+    @app.post("/api/messages/{message_id}/retry")
+    async def api_retry_failed_message(
+        message_id: int,
+        user: dict = Depends(require_user),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        msg = repo.get_message(message_id)
+        if not msg:
+            raise HTTPException(status_code=404, detail="Message not found.")
+        if msg.get("direction") != "outbound" or msg.get("status") != "failed":
+            raise HTTPException(
+                status_code=400,
+                detail="Only failed outbound messages can be retried.",
+            )
+        contact = repo.get_contact(int(msg["contact_id"]))
+        if not contact:
+            raise HTTPException(status_code=404, detail="Contact not found.")
+
+        settings = repo.get_all_settings(masked=False)
+        try:
+            if contact["platform"] == "whatsapp":
+                sent_ids = await meta_client.send_whatsapp_text(
+                    phone_number_id=settings.get("whatsapp_phone_number_id", ""),
+                    access_token=settings.get("whatsapp_access_token", ""),
+                    recipient_phone=contact["external_id"],
+                    text=msg["content"],
+                )
+            else:
+                sent_ids = await meta_client.send_messenger_text(
+                    page_access_token=settings.get("messenger_page_token", ""),
+                    recipient_psid=contact["external_id"],
+                    text=msg["content"],
+                )
+            ext_id = sent_ids[0] if sent_ids else None
+            updated = repo.mark_message_retry_result(
+                message_id, success=True, external_msg_id=ext_id
+            )
+            repo.add_webhook_log(
+                contact["platform"],
+                "message_retry_ok",
+                200,
+                f"Retried failed message #{message_id} by {user['usr']}",
+            )
+            await app.state.realtime.broadcast(
+                "message_updated",
+                {"contact_id": contact["id"], "message": updated},
+            )
+            return {"ok": True, "message": updated}
+        except Exception as exc:
+            updated = repo.mark_message_retry_result(
+                message_id, success=False, error_detail=str(exc)
+            )
+            repo.add_webhook_log(
+                contact["platform"],
+                "message_retry_failed",
+                502,
+                f"Retry failed for message #{message_id}: {exc}",
+            )
+            await app.state.realtime.broadcast(
+                "message_updated",
+                {"contact_id": contact["id"], "message": updated},
+            )
+            raise HTTPException(status_code=502, detail=f"Meta API retry failed: {exc}")
+
+    @app.get("/api/maintenance/status")
+    async def api_maintenance_status(
+        _: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        return repo.get_storage_maintenance_status()
+
+    @app.post("/api/maintenance/cleanup")
+    async def api_maintenance_cleanup(
+        body: MaintenanceCleanupPayload,
+        admin: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        result = repo.run_retention_cleanup(
+            webhook_logs_days=body.webhook_logs_days,
+            llm_logs_days=body.llm_logs_days,
+            prune_revoked_tokens=body.prune_revoked_tokens,
+            wal_checkpoint=body.wal_checkpoint,
+        )
+        repo.add_webhook_log(
+            "system",
+            "db_maintenance",
+            200,
+            (
+                f"Cleanup by {admin['usr']}: pruned {result['deleted_webhook_logs']} webhook logs, "
+                f"{result['deleted_llm_logs']} LLM logs, {result['deleted_revoked_tokens']} expired tokens"
+            ),
+        )
+        return result
 
     @app.websocket("/ws/inbox")
     async def ws_inbox(websocket: WebSocket) -> None:
