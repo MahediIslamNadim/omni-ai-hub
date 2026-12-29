@@ -178,7 +178,7 @@ function applyRolePermissions() {
 }
 
 async function loadAllData() {
-  const tasks = [loadStatsAndLogs(), loadKB(), loadContacts(), loadLeads(), loadCannedReplies()];
+  const tasks = [loadStatsAndLogs(), loadAnalytics(), loadKB(), loadContacts(), loadLeads(), loadCannedReplies()];
   if (state.role === "admin") {
     tasks.push(loadSettings(), loadCommentRules(), loadUsers(), loadBackups(), loadSecurityStatus());
   }
@@ -333,34 +333,173 @@ document.getElementById("test-telegram-btn").addEventListener("click", async () 
   }
 });
 
-/* --- Live AI Sandbox Tester --- */
-document.getElementById("test-llm-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const btn = document.getElementById("test-llm-btn");
+/* --- Live AI Pipeline Simulator (v1.13.0) --- */
+async function runAISimulation(runLlm) {
+  const fullBtn = document.getElementById("test-llm-btn");
+  const dryBtn = document.getElementById("simulate-dry-btn");
   const msg = document.getElementById("test-llm-input").value.trim();
   const box = document.getElementById("test-llm-result");
-  btn.disabled = true;
-  btn.textContent = "Testing...";
+  const diagEl = document.getElementById("sim-diagnostics");
+  if (!msg) return;
+  fullBtn.disabled = true;
+  if (dryBtn) dryBtn.disabled = true;
+  fullBtn.textContent = runLlm ? "Simulating..." : "Run Full Simulation";
   try {
-    const res = await api("/api/test-llm", { method: "POST", body: JSON.stringify({ message: msg }) });
+    const res = await api("/api/ai/simulate", {
+      method: "POST",
+      body: JSON.stringify({ message: msg, run_llm: runLlm }),
+    });
     box.classList.remove("hidden");
-    const providerLabel = res.provider_used === "fallback"
-      ? `Fallback (${res.model_used || "secondary"})`
-      : `Primary (${res.model_used || "default"})`;
-    const routeNote = res.route_used ? ` | Route: ${res.route_used}` : "";
-    const kbNote = res.matched_kb.length ? ` | KB Used: ${res.matched_kb.join(", ")}` : "";
-    const fbNote = res.fallback_reason ? ` | Failover: ${res.fallback_reason}` : "";
-    document.getElementById("test-llm-meta").textContent = `${providerLabel}${routeNote} | ${res.latency_ms} ms | ${res.tokens_used} tokens${kbNote}${fbNote}`;
-    document.getElementById("test-llm-reply").textContent = res.reply;
+    const pills = [];
+    const bh = res.business_hours || {};
+    pills.push(
+      bh.is_open !== false
+        ? `<span class="sim-badge sim-badge-ok">Hours: Open (${esc(bh.action || "run_ai")})</span>`
+        : `<span class="sim-badge sim-badge-warn">Hours: Closed (${esc(bh.action || "away")})</span>`
+    );
+    const ho = res.handoff || {};
+    pills.push(
+      ho.triggered
+        ? `<span class="sim-badge sim-badge-err">Handoff: Triggered (${esc(ho.matched_keyword || ho.category)})</span>`
+        : `<span class="sim-badge sim-badge-ok">Handoff: None</span>`
+    );
+    if (res.lead_extracted) {
+      const ld = res.lead_extracted;
+      pills.push(
+        `<span class="sim-badge sim-badge-ok">Lead (${esc(ld.lead_type)}): ${esc(ld.phone || ld.product || ld.customer_name || "captured")}</span>`
+      );
+    } else {
+      pills.push(`<span class="sim-badge">Lead: None</span>`);
+    }
+    const kbTitles = (res.matched_kb || []).map((k) => k.title);
+    pills.push(`<span class="sim-badge">KB Matches: ${kbTitles.length}</span>`);
+    if (diagEl) diagEl.innerHTML = pills.join("");
+
+    const kbNote = kbTitles.length ? ` | KB: ${kbTitles.join(", ")}` : "";
+    if (!runLlm || !res.llm) {
+      document.getElementById("test-llm-meta").textContent = `Dry-Run Only (0 tokens)${kbNote}`;
+      document.getElementById("test-llm-reply").textContent = res.lead_extracted
+        ? `Extracted Lead:\n${JSON.stringify(res.lead_extracted, null, 2)}`
+        : "Pipeline rules evaluated. Click 'Run Full Simulation' to also generate an LLM reply.";
+    } else if (res.llm.skipped) {
+      document.getElementById("test-llm-meta").textContent = `LLM Skipped: ${res.llm.skipped_reason}${kbNote}`;
+      document.getElementById("test-llm-reply").textContent = res.llm.reply || "(No auto-reply would be sent)";
+    } else if (res.llm.ok) {
+      const providerLabel = res.llm.provider_used === "fallback"
+        ? `Fallback (${res.llm.model_used || "secondary"})`
+        : `Primary (${res.llm.model_used || "default"})`;
+      const routeNote = res.llm.route_used ? ` | Route: ${res.llm.route_used}` : "";
+      const fbNote = res.llm.fallback_reason ? ` | Failover: ${res.llm.fallback_reason}` : "";
+      document.getElementById("test-llm-meta").textContent =
+        `${providerLabel}${routeNote} | ${res.llm.latency_ms} ms | ${res.llm.tokens_used} tokens${kbNote}${fbNote}`;
+      document.getElementById("test-llm-reply").textContent = res.llm.reply;
+      loadAnalytics();
+    } else {
+      document.getElementById("test-llm-meta").textContent = `LLM Error: ${res.llm.error || "Unknown error"}${kbNote}`;
+      document.getElementById("test-llm-reply").textContent = res.llm.reply || "(No fallback message configured)";
+      loadAnalytics();
+    }
   } catch (err) {
     box.classList.remove("hidden");
+    if (diagEl) diagEl.innerHTML = "";
     document.getElementById("test-llm-meta").textContent = "Error";
     document.getElementById("test-llm-reply").textContent = err.message;
   } finally {
-    btn.disabled = false;
-    btn.textContent = "Run Live Test";
+    fullBtn.disabled = false;
+    if (dryBtn) dryBtn.disabled = false;
+    fullBtn.textContent = "Run Full Simulation";
   }
+}
+
+document.getElementById("test-llm-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  await runAISimulation(true);
 });
+
+const simDryBtn = document.getElementById("simulate-dry-btn");
+if (simDryBtn) {
+  simDryBtn.addEventListener("click", () => runAISimulation(false));
+}
+
+/* --- Analytics & LLM Telemetry (v1.13.0) --- */
+async function loadAnalytics() {
+  const select = document.getElementById("analytics-days-select");
+  const days = select ? parseInt(select.value || "7", 10) : 7;
+  const exportBtn = document.getElementById("analytics-export-btn");
+  if (exportBtn) exportBtn.href = `/api/analytics/export.csv?days=${days}`;
+  try {
+    const data = await api(`/api/analytics/summary?days=${days}`);
+    const t = data.totals || {};
+    const setVal = (id, val) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = val;
+    };
+    setVal("tel-llm-calls", t.llm_calls ?? 0);
+    setVal("tel-total-tokens", (t.total_tokens ?? 0).toLocaleString());
+    setVal("tel-fallback-rate", `${t.fallback_rate_pct ?? 0}%`);
+    setVal("tel-error-calls", t.error_calls ?? 0);
+    setVal("tel-avg-latency", `${t.avg_latency_ms ?? 0} ms`);
+    setVal("tel-handoffs", t.handoff_events ?? 0);
+
+    const chartEl = document.getElementById("analytics-daily-chart");
+    const daily = data.daily || [];
+    if (chartEl) {
+      const maxVal = Math.max(1, ...daily.map((d) => Math.max(d.inbound || 0, d.ai_replies || 0)));
+      if (!daily.length) {
+        chartEl.innerHTML = '<div class="empty-state">No activity data in selected window.</div>';
+      } else {
+        chartEl.innerHTML = daily
+          .map((d) => {
+            const inPct = Math.round(((d.inbound || 0) / maxVal) * 100);
+            const aiPct = Math.round(((d.ai_replies || 0) / maxVal) * 100);
+            const shortDay = (d.date || "").slice(5);
+            const tip = `${d.date}: ${d.inbound} inbound, ${d.ai_replies} AI replies, ${d.leads} leads, ${d.tokens} tokens`;
+            return `
+              <div class="daily-bar-col" title="${esc(tip)}">
+                <div class="daily-bar-pair">
+                  <div class="bar-seg bar-in" style="height: ${Math.max(2, inPct)}%"></div>
+                  <div class="bar-seg bar-ai" style="height: ${Math.max(2, aiPct)}%"></div>
+                </div>
+                <span class="daily-bar-label">${esc(shortDay)}</span>
+              </div>
+            `;
+          })
+          .join("");
+      }
+    }
+
+    const tbody = document.getElementById("analytics-models-body");
+    const models = data.by_model || [];
+    if (tbody) {
+      if (!models.length) {
+        tbody.innerHTML = '<tr><td colspan="7" class="empty-state">No LLM calls recorded yet.</td></tr>';
+      } else {
+        tbody.innerHTML = models
+          .map(
+            (m) => `
+              <tr>
+                <td><span class="badge">${esc(m.route_used)}</span></td>
+                <td>${esc(m.model_used)}</td>
+                <td>${m.calls}</td>
+                <td>${m.fallback_calls}</td>
+                <td>${m.error_calls}</td>
+                <td>${m.avg_latency_ms}</td>
+                <td>${(m.total_tokens || 0).toLocaleString()}</td>
+              </tr>
+            `
+          )
+          .join("");
+      }
+    }
+  } catch (err) {
+    console.warn("Analytics load failed:", err);
+  }
+}
+
+const analyticsDaysSelect = document.getElementById("analytics-days-select");
+if (analyticsDaysSelect) {
+  analyticsDaysSelect.addEventListener("change", () => loadAnalytics());
+}
 
 /* --- Orders & Leads --- */
 function buildLeadsQueryParams() {
