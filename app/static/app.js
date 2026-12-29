@@ -2,7 +2,11 @@
 const BASE_TITLE = document.title;
 const state = {
   needsSetup: false,
+  username: "",
+  role: "admin",
   settings: {},
+  users: [],
+  backups: [],
   selectedContactId: null,
   selectedContact: null,
   kbItems: [],
@@ -28,6 +32,7 @@ const TAB_META = {
   "ai-studio": ["AI & Prompt Studio", "Configure your LLM endpoint, persona, and run live tests"],
   kb: ["Knowledge Base", "Manage verified business facts, pricing, and policies for AI"],
   channels: ["Meta Channels", "Configure WhatsApp Cloud API, Facebook Page, and Webhook security"],
+  "team-backups": ["Team & Backups", "Manage staff RBAC accounts (Admin vs Agent) and SQLite database backups"],
 };
 
 async function api(path, options = {}) {
@@ -78,7 +83,10 @@ async function checkAuth() {
 
   overlay.classList.add("hidden");
   shell.classList.remove("hidden");
-  document.getElementById("logged-in-user").textContent = st.username || "admin";
+  state.username = st.username || "admin";
+  state.role = st.role || "admin";
+  document.getElementById("logged-in-user").textContent = state.username;
+  applyRolePermissions();
   document.getElementById("webhook-url-display").textContent = `${window.location.origin}/webhook`;
   const soundToggle = document.getElementById("sound-toggle");
   if (soundToggle) soundToggle.checked = state.soundEnabled;
@@ -142,16 +150,36 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
       updateNotificationBadges();
       loadLeads().catch(() => {});
     }
-    if (tab === "comments") loadCommentRules().catch(() => {});
+    if (tab === "comments" && state.role === "admin") loadCommentRules().catch(() => {});
     if (tab === "kb") loadKB().catch(() => {});
+    if (tab === "team-backups" && state.role === "admin") {
+      loadUsers().catch(() => {});
+      loadBackups().catch(() => {});
+    }
   });
 });
 
 document.getElementById("refresh-btn").addEventListener("click", () => loadAllData());
 
 /* --- Loaders --- */
+function applyRolePermissions() {
+  const isAdmin = state.role === "admin";
+  const badge = document.getElementById("logged-in-role");
+  if (badge) {
+    badge.textContent = isAdmin ? "Admin" : "Agent";
+    badge.className = `role-badge ${isAdmin ? "role-admin" : "role-agent"}`;
+  }
+  document.querySelectorAll('[data-admin-only="true"]').forEach((el) => {
+    el.classList.toggle("hidden", !isAdmin);
+  });
+}
+
 async function loadAllData() {
-  await Promise.all([loadSettings(), loadStatsAndLogs(), loadKB(), loadContacts(), loadLeads(), loadCommentRules()]);
+  const tasks = [loadStatsAndLogs(), loadKB(), loadContacts(), loadLeads()];
+  if (state.role === "admin") {
+    tasks.push(loadSettings(), loadCommentRules(), loadUsers(), loadBackups());
+  }
+  await Promise.all(tasks);
 }
 
 async function loadSettings() {
@@ -189,7 +217,10 @@ function collectBusinessDaysFromUI() {
 }
 
 async function loadStatsAndLogs() {
-  const [st, logs] = await Promise.all([api("/api/stats"), api("/api/logs?limit=30")]);
+  const [st, logs] = await Promise.all([
+    api("/api/stats"),
+    state.role === "admin" ? api("/api/logs?limit=30") : Promise.resolve([]),
+  ]);
   document.getElementById("kpi-inbound").textContent = st.today_inbound;
   document.getElementById("kpi-ai-replies").textContent = st.today_ai_replies;
   document.getElementById("kpi-leads-new").textContent = st.leads_new ?? 0;
@@ -365,7 +396,7 @@ async function loadLeads() {
               .join("")}
           </select>
         </td>
-        <td><button class="btn btn-danger btn-sm" onclick="deleteLead(${item.id})">Delete</button></td>
+        <td>${state.role === "admin" ? `<button class="btn btn-danger btn-sm" onclick="deleteLead(${item.id})">Delete</button>` : `<span class="muted small">Agent</span>`}</td>
       </tr>`
     )
     .join("");
@@ -410,10 +441,10 @@ async function loadKB() {
             <span class="badge ${item.enabled ? "badge-ok" : "badge-paused"}">${item.enabled ? "Active" : "Disabled"}</span>
             <div class="muted small">${esc(item.category)} ${item.keywords ? "&middot; " + esc(item.keywords) : ""}</div>
           </div>
-          <div class="kb-actions">
+          ${state.role === "admin" ? `<div class="kb-actions">
             <button class="btn btn-secondary btn-sm" onclick="editKB(${item.id})">Edit</button>
             <button class="btn btn-danger btn-sm" onclick="deleteKB(${item.id})">Delete</button>
-          </div>
+          </div>` : ""}
         </div>
         <p class="small" style="margin: 8px 0 0; white-space: pre-wrap;">${esc(item.content)}</p>
       </div>`
@@ -900,3 +931,186 @@ if (soundToggleEl) {
 }
 
 checkAuth();
+
+
+/* --- Staff RBAC & SQLite Backups (Admin Only) --- */
+function formatBytes(bytes) {
+  const n = Number(bytes || 0);
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+async function loadUsers() {
+  if (state.role !== "admin") return;
+  const users = await api("/api/users");
+  state.users = users;
+  const tbody = document.getElementById("staff-tbody");
+  if (!tbody) return;
+  if (!users.length) {
+    tbody.innerHTML = `<tr><td colspan="5" class="empty-state">No users found.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = users
+    .map((u) => {
+      const isSelf = u.username === state.username;
+      const roleClass = u.role === "admin" ? "role-admin" : "role-agent";
+      const statusBadge = u.is_active
+        ? `<span class="badge badge-ok">Active</span>`
+        : `<span class="badge badge-err">Disabled</span>`;
+      const actions = isSelf
+        ? `<span class="muted small">Current session</span>`
+        : `
+          <button type="button" class="btn btn-secondary btn-sm" onclick="toggleStaffRole(${u.id}, '${u.role === "admin" ? "agent" : "admin"}')">Make ${u.role === "admin" ? "Agent" : "Admin"}</button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="toggleStaffActive(${u.id}, ${u.is_active ? "false" : "true"})">${u.is_active ? "Disable" : "Enable"}</button>
+          <button type="button" class="btn btn-ghost btn-sm" onclick="deleteStaffUser(${u.id}, '${esc(u.username)}')">Delete</button>
+        `;
+      return `
+        <tr>
+          <td><strong>${esc(u.username)}</strong>${u.display_name ? `<div class="muted small">${esc(u.display_name)}</div>` : ""}</td>
+          <td><span class="role-badge ${roleClass}">${esc(u.role)}</span></td>
+          <td>${statusBadge}</td>
+          <td class="muted small">${esc(u.last_login_at || "Never")}</td>
+          <td style="display:flex;gap:6px;flex-wrap:wrap;">${actions}</td>
+        </tr>`;
+    })
+    .join("");
+}
+
+const staffForm = document.getElementById("staff-create-form");
+if (staffForm) {
+  staffForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api("/api/users", {
+        method: "POST",
+        body: JSON.stringify({
+          username: document.getElementById("staff-username").value.trim(),
+          display_name: document.getElementById("staff-display-name").value.trim(),
+          password: document.getElementById("staff-password").value,
+          role: document.getElementById("staff-role").value,
+        }),
+      });
+      staffForm.reset();
+      await loadUsers();
+      showToast("Staff account created.");
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+}
+
+window.toggleStaffRole = async (userId, nextRole) => {
+  try {
+    await api(`/api/users/${userId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ role: nextRole }),
+    });
+    await loadUsers();
+    showToast(`Role updated to ${nextRole}.`);
+  } catch (err) {
+    showToast(err.message);
+  }
+};
+
+window.toggleStaffActive = async (userId, nextActive) => {
+  try {
+    await api(`/api/users/${userId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ is_active: nextActive }),
+    });
+    await loadUsers();
+    showToast(nextActive ? "Staff account enabled." : "Staff account disabled.");
+  } catch (err) {
+    showToast(err.message);
+  }
+};
+
+window.deleteStaffUser = async (userId, username) => {
+  if (!confirm(`Delete staff account "${username}"?`)) return;
+  try {
+    await api(`/api/users/${userId}`, { method: "DELETE" });
+    await loadUsers();
+    showToast(`Deleted user ${username}.`);
+  } catch (err) {
+    showToast(err.message);
+  }
+};
+
+async function loadBackups() {
+  if (state.role !== "admin") return;
+  const data = await api("/api/backups");
+  state.backups = data.backups || [];
+  const sizeEl = document.getElementById("backup-db-size");
+  if (sizeEl) sizeEl.textContent = formatBytes(data.db_size_bytes);
+  const retEl = document.getElementById("backup-retention-input");
+  if (retEl && data.retention_count) retEl.value = data.retention_count;
+  const tbody = document.getElementById("backups-tbody");
+  if (!tbody) return;
+  if (!state.backups.length) {
+    tbody.innerHTML = `<tr><td colspan="4" class="empty-state">No backups created yet. Click "Create Backup Now" to snapshot SQLite.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = state.backups
+    .map(
+      (b) => `
+      <tr>
+        <td><code>${esc(b.filename)}</code></td>
+        <td class="small">${formatBytes(b.size_bytes)}</td>
+        <td class="muted small">${esc(b.created_at)}</td>
+        <td style="display:flex;gap:6px;">
+          <a class="btn btn-secondary btn-sm" href="/api/backups/${encodeURIComponent(b.filename)}/download">Download</a>
+          <button type="button" class="btn btn-ghost btn-sm" onclick="deleteBackupFile('${esc(b.filename)}')">Delete</button>
+        </td>
+      </tr>`
+    )
+    .join("");
+}
+
+const createBackupBtn = document.getElementById("create-backup-btn");
+if (createBackupBtn) {
+  createBackupBtn.addEventListener("click", async () => {
+    createBackupBtn.disabled = true;
+    createBackupBtn.textContent = "Creating...";
+    try {
+      const res = await api("/api/backups/create", {
+        method: "POST",
+        body: JSON.stringify({ label: "manual", compress: true }),
+      });
+      await loadBackups();
+      showToast(`Backup created: ${res.filename}`);
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      createBackupBtn.disabled = false;
+      createBackupBtn.textContent = "Create Backup Now";
+    }
+  });
+}
+
+const saveRetentionBtn = document.getElementById("save-backup-retention-btn");
+if (saveRetentionBtn) {
+  saveRetentionBtn.addEventListener("click", async () => {
+    const val = Math.max(1, Math.min(365, parseInt(document.getElementById("backup-retention-input").value || "14", 10)));
+    try {
+      await api("/api/settings", {
+        method: "PUT",
+        body: JSON.stringify({ backup_retention_count: String(val) }),
+      });
+      showToast(`Backup retention set to last ${val} snapshots.`);
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+}
+
+window.deleteBackupFile = async (filename) => {
+  if (!confirm(`Delete backup "${filename}"?`)) return;
+  try {
+    await api(`/api/backups/${encodeURIComponent(filename)}`, { method: "DELETE" });
+    await loadBackups();
+    showToast(`Deleted backup ${filename}.`);
+  } catch (err) {
+    showToast(err.message);
+  }
+};
