@@ -155,6 +155,19 @@ class SimulateAIPayload(BaseModel):
     run_llm: bool = True
 
 
+class ModelChatMessage(BaseModel):
+    role: str = Field(..., pattern="^(user|assistant)$")
+    content: str = Field(..., min_length=1, max_length=4000)
+
+
+class ModelChatPayload(BaseModel):
+    message: str = Field(..., min_length=1, max_length=4000)
+    history: list[ModelChatMessage] = Field(default_factory=list, max_length=30)
+    target: str = Field(default="auto")
+    use_kb: bool = True
+    use_system_prompt: bool = True
+
+
 def _csv_safe(value: Any) -> str:
     """Prevent spreadsheet formula injection when exporting CSV cells."""
     text = str(value or "")
@@ -681,6 +694,182 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
             ],
             "llm": llm_block,
         }
+
+    @app.get("/api/model-chat/targets")
+    async def api_model_chat_targets(
+        _: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        settings = repo.get_all_settings(masked=False)
+        primary_url = (settings.get("llm_base_url") or "").strip()
+        primary_model = (settings.get("llm_model") or "").strip() or "gemini-2.5-flash"
+        fallback_url = (settings.get("llm_fallback_base_url") or "").strip()
+        fallback_model = (settings.get("llm_fallback_model") or "").strip() or primary_model
+        fallback_enabled = settings.get("llm_fallback_enabled") == "true"
+        vision_url = (settings.get("llm_vision_base_url") or "").strip()
+        vision_model = (settings.get("llm_vision_model") or "").strip() or primary_model
+        video_url = (settings.get("llm_video_base_url") or "").strip()
+        video_model = (settings.get("llm_video_model") or "").strip() or primary_model
+        audio_url = (settings.get("llm_audio_base_url") or "").strip()
+        audio_model = (settings.get("llm_audio_model") or "").strip() or "whisper-large-v3-turbo"
+        audio_mode = (settings.get("llm_audio_mode") or "stt_to_text").strip().lower()
+
+        targets = [
+            {
+                "id": "auto",
+                "label": "Auto (Primary + Fallback)",
+                "model": primary_model,
+                "configured": bool(primary_url),
+            },
+            {
+                "id": "primary",
+                "label": "Primary (Text Model)",
+                "model": primary_model,
+                "configured": bool(primary_url),
+            },
+            {
+                "id": "fallback",
+                "label": "Fallback Model" + ("" if fallback_enabled else " (Disabled)"),
+                "model": fallback_model,
+                "configured": bool(fallback_url),
+            },
+            {
+                "id": "vision",
+                "label": "Vision / Image Model",
+                "model": vision_model,
+                "configured": bool(vision_url),
+            },
+            {
+                "id": "video",
+                "label": "Video Model",
+                "model": video_model,
+                "configured": bool(video_url),
+            },
+        ]
+        if audio_mode == "direct_audio":
+            targets.append(
+                {
+                    "id": "audio_direct",
+                    "label": "Audio Direct Model",
+                    "model": audio_model,
+                    "configured": bool(audio_url),
+                }
+            )
+        return {"targets": targets}
+
+    @app.post("/api/model-chat")
+    async def api_model_chat(
+        body: ModelChatPayload,
+        _: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        """Interactive multi-turn test chat for verifying configured LLM endpoints without Meta/CRM side effects."""
+        settings = repo.get_all_settings(masked=False)
+        target = (body.target or "auto").strip().lower()
+        valid_targets = {"auto", "primary", "fallback", "vision", "video", "audio_direct"}
+        if target not in valid_targets:
+            raise HTTPException(status_code=400, detail=f"Invalid model target: {target}")
+
+        llm_settings = dict(settings)
+        if not body.use_system_prompt:
+            llm_settings["system_prompt"] = (
+                "You are a helpful, concise assistant. Reply directly in the user's language."
+            )
+
+        if target != "auto":
+            default_model = (settings.get("llm_model") or "").strip() or "gemini-2.5-flash"
+            target_map = {
+                "primary": (
+                    (settings.get("llm_base_url") or "").strip(),
+                    default_model,
+                    settings.get("llm_api_key") or "",
+                    "Primary LLM",
+                ),
+                "fallback": (
+                    (settings.get("llm_fallback_base_url") or "").strip(),
+                    (settings.get("llm_fallback_model") or "").strip() or default_model,
+                    settings.get("llm_fallback_api_key") or "",
+                    "Fallback LLM",
+                ),
+                "vision": (
+                    (settings.get("llm_vision_base_url") or "").strip(),
+                    (settings.get("llm_vision_model") or "").strip() or default_model,
+                    settings.get("llm_vision_api_key") or "",
+                    "Vision LLM",
+                ),
+                "video": (
+                    (settings.get("llm_video_base_url") or "").strip(),
+                    (settings.get("llm_video_model") or "").strip() or default_model,
+                    settings.get("llm_video_api_key") or "",
+                    "Video LLM",
+                ),
+                "audio_direct": (
+                    (settings.get("llm_audio_base_url") or "").strip(),
+                    (settings.get("llm_audio_model") or "").strip() or default_model,
+                    settings.get("llm_audio_api_key") or "",
+                    "Audio Direct LLM",
+                ),
+            }
+            t_url, t_model, t_key, t_label = target_map[target]
+            if not t_url:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"{t_label} Base URL is not configured in Automation & Models.",
+                )
+            llm_settings["llm_base_url"] = t_url
+            llm_settings["llm_model"] = t_model
+            llm_settings["llm_api_key"] = t_key
+            llm_settings["llm_fallback_enabled"] = "false"
+            llm_settings["smart_routing_enabled"] = "false"
+
+        kb_entries = repo.list_kb(only_enabled=True) if body.use_kb else []
+        history_rows = [
+            {
+                "direction": "inbound" if item.role == "user" else "outbound",
+                "content": item.content,
+            }
+            for item in body.history
+        ]
+
+        try:
+            result = await llm_client.generate_ai_reply(
+                settings=llm_settings,
+                kb_entries=kb_entries,
+                history=history_rows,
+                user_message=body.message,
+            )
+            repo.log_llm_usage(
+                platform="model_chat",
+                route_used=target if target != "auto" else (result.route_used or "text"),
+                provider_used=result.provider_used or "primary",
+                model_used=result.model_used or "",
+                status="fallback" if result.provider_used == "fallback" else "ok",
+                tokens_used=result.tokens_used,
+                latency_ms=result.latency_ms,
+                fallback_reason=result.fallback_reason or "",
+            )
+            return {
+                "ok": True,
+                "target": target,
+                "reply": result.reply_text,
+                "tokens_used": result.tokens_used,
+                "latency_ms": result.latency_ms,
+                "matched_kb": result.matched_kb_titles,
+                "provider_used": result.provider_used,
+                "model_used": result.model_used,
+                "route_used": result.route_used,
+                "fallback_reason": result.fallback_reason,
+            }
+        except Exception as exc:
+            repo.log_llm_usage(
+                platform="model_chat",
+                route_used=target,
+                provider_used="error",
+                model_used=llm_settings.get("llm_model") or "",
+                status="error",
+                error_detail=str(exc),
+            )
+            raise HTTPException(status_code=502, detail=str(exc))
 
     @app.get("/api/analytics/summary")
     async def api_analytics_summary(
