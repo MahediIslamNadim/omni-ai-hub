@@ -201,7 +201,7 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
     )
     webhook_limiter = SlidingWindowRateLimiter()
 
-    app = FastAPI(title="OmniAI Hub", version="1.16.0", lifespan=lifespan)
+    app = FastAPI(title="OmniAI Hub", version="1.17.0", lifespan=lifespan)
     app.state.db = db
     app.state.debouncer = debouncer
     app.state.realtime = realtime
@@ -706,7 +706,7 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         settings = repo.get_all_settings(masked=False)
         primary_url = (settings.get("llm_base_url") or "").strip()
-        primary_model = (settings.get("llm_model") or "").strip() or "gemini-2.5-flash"
+        primary_model = (settings.get("llm_model") or "").strip() or "gemini-3.5-flash-lite"
         fallback_url = (settings.get("llm_fallback_base_url") or "").strip()
         fallback_model = (settings.get("llm_fallback_model") or "").strip() or primary_model
         fallback_enabled = settings.get("llm_fallback_enabled") == "true"
@@ -772,6 +772,117 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
         """Return verified OpenAI-compatible provider presets for quick one-click setup."""
         return {"presets": llm_client.LLM_PROVIDER_PRESETS}
 
+    @app.post("/api/templates/clinic-preset")
+    async def api_apply_clinic_preset(
+        admin: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        """One-click idempotent starter setup for Katkhal Device Cosmetic Circumcision Center."""
+        clinic_name = "কাটখাল ডিভাইস কসমেটিক মুসলমানি সেন্টার"
+        clinic_prompt = (
+            "আপনি 'কাটখাল ডিভাইস কসমেটিক মুসলমানি সেন্টার'-এর একজন ভদ্র, আন্তরিক ও বিশ্বস্ত কাস্টমার সাপোর্ট প্রতিনিধি। "
+            "কাস্টমার যে ভাষায় (বাংলা, বাংলিশ বা ইংরেজি) মেসেজ দেবেন, সেই ভাষাতেই সংক্ষিপ্ত, স্পষ্ট ও আশ্বস্তকারী উত্তর দিন। "
+            "খরচ, ঠিকানা, সময়সূচি ও সার্ভিসের জন্য শুধুমাত্র Knowledge Base-এর ভেরিফায়েড তথ্য ব্যবহার করুন — নিজে থেকে কোনো দাম বা তথ্য বানাবেন না। "
+            "অভিভাবক সিরিয়াল বা বুকিং করতে চাইলে ভদ্রভাবে (১) অভিভাবকের নাম, (২) বাচ্চার বয়স, (৩) মোবাইল নম্বর এবং (৪) পছন্দের দিন/তারিখ জেনে নিন। "
+            "অপারেশন-পরবর্তী কোনো জটিলতা, রক্তপাত, ব্যথা, জ্বর বা ওষুধের ডোজ নিয়ে প্রশ্ন এলে নিজে কোনো চিকিৎসা পরামর্শ দেবেন না; "
+            "বিনয়ের সাথে জানান যে আমাদের ডাক্তার/প্রতিনিধি দ্রুত সরাসরি যোগাযোগ করবেন।"
+        )
+        handoff_ack = (
+            "ধন্যবাদ আপনার মেসেজের জন্য। বিষয়টি গুরুত্বের সাথে আমাদের ডাক্তার ও প্রতিনিধির কাছে পাঠানো হয়েছে — "
+            "খুব দ্রুত সরাসরি আপনার সাথে যোগাযোগ করা হবে।"
+        )
+        repo.update_settings(
+            {
+                "business_name": clinic_name,
+                "system_prompt": clinic_prompt,
+                "handoff_ack_message": handoff_ack,
+                "auto_handoff_enabled": "true",
+                "lead_capture_enabled": "true",
+            }
+        )
+
+        starter_kb = [
+            {
+                "title": "ডিভাইস কসমেটিক মুসলমানি সার্ভিস ও পদ্ধতি",
+                "category": "Service",
+                "keywords": "ডিভাইস, কসমেটিক, মুসলমানি, খতনা, সুন্নতে খতনা, পদ্ধতি, ব্যথা, device, cosmetic, circumcision",
+                "content": (
+                    "কাটখাল ডিভাইস কসমেটিক মুসলমানি সেন্টারে আধুনিক ও নিরাপদ ডিভাইস পদ্ধতিতে সেলাইবিহীন কসমেটিক মুসলমানি করা হয়। "
+                    "প্রক্রিয়াটি দ্রুত সম্পন্ন হয়, রক্তপাত প্রায় হয় না বললেই চলে এবং শিশু দ্রুত স্বাভাবিক চলাফেরা করতে পারে। "
+                    "(আপনার সেন্টারের নির্দিষ্ট প্যাকেজ ও ফি এখানে আপডেট করুন।)"
+                ),
+            },
+            {
+                "title": "সিরিয়াল ও অ্যাপয়েন্টমেন্ট বুকিং নিয়ম",
+                "category": "Appointment",
+                "keywords": "সিরিয়াল, সিরিয়াল, বুকিং, অ্যাপয়েন্টমেন্ট, serial, booking, appointment, সময়, তারিখ",
+                "content": (
+                    "সিরিয়াল বুক করতে অভিভাবকের নাম, বাচ্চার বয়স, মোবাইল নম্বর এবং পছন্দের দিন ইনবক্সে পাঠান। "
+                    "আমাদের প্রতিনিধি দ্রুত কনফার্মেশন কল বা মেসেজ দিয়ে সময় জানিয়ে দেবেন।"
+                ),
+            },
+            {
+                "title": "বয়স, প্রস্তুতি ও সেন্টারের সময়সূচি",
+                "category": "FAQ",
+                "keywords": "বয়স, বয়স, প্রস্তুতি, সময়, খোলা, ঠিকানা, লোকেশন, age, timing, address, location",
+                "content": (
+                    "নবজাতক থেকে শুরু করে বিভিন্ন বয়সের শিশুদের জন্য নিরাপদ ডিভাইস মুসলমানি করা হয়। "
+                    "(আপনার সেন্টারের সঠিক ঠিকানা, হেল্পলাইন নম্বর এবং প্রতিদিন খোলার সময় এখানে যুক্ত করুন।)"
+                ),
+            },
+            {
+                "title": "অপারেশন-পরবর্তী যত্ন ও ডাক্তার পরামর্শ",
+                "category": "Post-Care",
+                "keywords": "যত্ন, গোসল, রিং, ব্যথা, ওষুধ, ফলোআপ, post care, ring, medicine",
+                "content": (
+                    "মুসলমানির পর চিকিৎসকের দেওয়া সাধারণ নির্দেশনা মেনে পরিষ্কার-পরিচ্ছন্ন রাখতে হয়। "
+                    "কোনো অস্বাভাবিক ব্যথা, ফোলা, জ্বর বা রক্তপাত মনে হলে সরাসরি আমাদের ডাক্তার/হেল্পলাইনে যোগাযোগ করুন।"
+                ),
+            },
+        ]
+        existing_titles = {item["title"].strip() for item in repo.list_kb(only_enabled=False)}
+        kb_added = 0
+        for entry in starter_kb:
+            if entry["title"] not in existing_titles:
+                repo.create_kb(
+                    title=entry["title"],
+                    category=entry["category"],
+                    keywords=entry["keywords"],
+                    content=entry["content"],
+                    enabled=True,
+                )
+                kb_added += 1
+
+        rule_name = "Clinic Price & Serial Comment-to-DM"
+        existing_rules = {r["name"].strip() for r in repo.list_comment_rules(only_enabled=False)}
+        rule_added = 0
+        if rule_name not in existing_rules:
+            repo.create_comment_rule(
+                name=rule_name,
+                post_id="",
+                keywords="খরচ, দাম, কত টাকা, ঠিকানা, লোকেশন, সিরিয়াল, সিরিয়াল, নম্বর, ইনবক্স, price, address, serial",
+                public_reply="আসসালামু আলাইকুম {name}, আপনার ইনবক্স চেক করুন — বিস্তারিত তথ্য পাঠিয়ে দেওয়া হয়েছে।",
+                private_dm=(
+                    "আসসালামু আলাইকুম {name}, কাটখাল ডিভাইস কসমেটিক মুসলমানি সেন্টারে যোগাযোগ করার জন্য ধন্যবাদ। "
+                    "সিরিয়াল বা বিস্তারিত জানতে বাচ্চার বয়স ও আপনার মোবাইল নম্বরটি জানাতে পারেন।"
+                ),
+                enabled=True,
+            )
+            rule_added = 1
+
+        repo.add_webhook_log(
+            "system",
+            "clinic_preset_applied",
+            200,
+            f"Admin {admin['usr']} applied clinic preset ({kb_added} KB added, {rule_added} comment rule added)",
+        )
+        return {
+            "ok": True,
+            "business_name": clinic_name,
+            "kb_added": kb_added,
+            "comment_rules_added": rule_added,
+        }
+
     @app.post("/api/llm/health-check")
     async def api_llm_health_check(
         body: LLMHealthCheckPayload | None = None,
@@ -803,7 +914,7 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
             )
 
         if target != "auto":
-            default_model = (settings.get("llm_model") or "").strip() or "gemini-2.5-flash"
+            default_model = (settings.get("llm_model") or "").strip() or "gemini-3.5-flash-lite"
             target_map = {
                 "primary": (
                     (settings.get("llm_base_url") or "").strip(),
