@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import secrets
 import sqlite3
+import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -142,9 +143,19 @@ class Database:
                     role TEXT NOT NULL DEFAULT 'admin' CHECK(role IN ('admin', 'agent')),
                     display_name TEXT NOT NULL DEFAULT '',
                     is_active INTEGER NOT NULL DEFAULT 1,
+                    session_version INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT NOT NULL,
                     last_login_at TEXT
                 );
+
+                CREATE TABLE IF NOT EXISTS revoked_tokens (
+                    jti TEXT PRIMARY KEY,
+                    expires_at INTEGER NOT NULL,
+                    revoked_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_revoked_tokens_exp
+                    ON revoked_tokens(expires_at);
 
                 CREATE TABLE IF NOT EXISTS settings (
                     key TEXT PRIMARY KEY,
@@ -265,6 +276,10 @@ class Database:
                 conn.execute(
                     "ALTER TABLE admin_users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1"
                 )
+            if "session_version" not in existing_cols:
+                conn.execute(
+                    "ALTER TABLE admin_users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 1"
+                )
 
             now = utc_now()
             for key, default_val in DEFAULT_SETTINGS.items():
@@ -319,6 +334,7 @@ class Database:
                 "role": clean_role,
                 "display_name": clean_name,
                 "is_active": bool(is_active),
+                "session_version": 1,
                 "created_at": now,
                 "last_login_at": None,
             }
@@ -337,7 +353,7 @@ class Database:
     def get_user_by_id(self, user_id: int) -> dict[str, Any] | None:
         with self.connect() as conn:
             row = conn.execute(
-                "SELECT id, username, role, display_name, is_active, created_at, last_login_at FROM admin_users WHERE id = ?",
+                "SELECT id, username, role, display_name, is_active, session_version, created_at, last_login_at FROM admin_users WHERE id = ?",
                 (user_id,),
             ).fetchone()
             if not row:
@@ -350,7 +366,7 @@ class Database:
         with self.connect() as conn:
             rows = conn.execute(
                 """
-                SELECT id, username, role, display_name, is_active, created_at, last_login_at
+                SELECT id, username, role, display_name, is_active, session_version, created_at, last_login_at
                 FROM admin_users
                 ORDER BY CASE WHEN role = 'admin' THEN 0 ELSE 1 END, id ASC
                 """
@@ -383,26 +399,109 @@ class Database:
         new_display = existing["display_name"] if display_name is None else display_name.strip()
         new_active = existing["is_active"] if is_active is None else bool(is_active)
 
+        should_bump_session = bool(
+            password_hash
+            or new_role != existing["role"]
+            or (existing["is_active"] and not new_active)
+        )
+        ver_sql = ", session_version = session_version + 1" if should_bump_session else ""
+
         with self.connect() as conn:
             if password_hash:
                 conn.execute(
-                    """
+                    f"""
                     UPDATE admin_users
-                    SET role = ?, display_name = ?, is_active = ?, password_hash = ?
+                    SET role = ?, display_name = ?, is_active = ?, password_hash = ?{ver_sql}
                     WHERE id = ?
                     """,
                     (new_role, new_display, 1 if new_active else 0, password_hash, user_id),
                 )
             else:
                 conn.execute(
-                    """
+                    f"""
                     UPDATE admin_users
-                    SET role = ?, display_name = ?, is_active = ?
+                    SET role = ?, display_name = ?, is_active = ?{ver_sql}
                     WHERE id = ?
                     """,
                     (new_role, new_display, 1 if new_active else 0, user_id),
                 )
         return self.get_user_by_id(user_id)
+
+    def bump_user_session_version(self, user_id: int) -> int | None:
+        """Increment session_version to immediately invalidate all active cookies for a user."""
+        with self.connect() as conn:
+            cur = conn.execute(
+                "UPDATE admin_users SET session_version = session_version + 1 WHERE id = ?",
+                (user_id,),
+            )
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute(
+                "SELECT session_version FROM admin_users WHERE id = ?",
+                (user_id,),
+            ).fetchone()
+            return int(row["session_version"]) if row else None
+
+    def revoke_token(self, jti: str, expires_at: int) -> None:
+        """Record a revoked session JTI in SQLite and prune expired revocation entries."""
+        clean_jti = (jti or "").strip()
+        if not clean_jti:
+            return
+        now_ts = int(time.time())
+        with self.connect() as conn:
+            conn.execute("DELETE FROM revoked_tokens WHERE expires_at < ?", (now_ts,))
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO revoked_tokens (jti, expires_at, revoked_at)
+                VALUES (?, ?, ?)
+                """,
+                (clean_jti, int(expires_at), utc_now()),
+            )
+
+    def is_token_revoked(self, jti: str) -> bool:
+        clean_jti = (jti or "").strip()
+        if not clean_jti:
+            return False
+        now_ts = int(time.time())
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM revoked_tokens WHERE jti = ? AND expires_at >= ?",
+                (clean_jti, now_ts),
+            ).fetchone()
+            return row is not None
+
+    def revoked_token_count(self) -> int:
+        now_ts = int(time.time())
+        with self.connect() as conn:
+            conn.execute("DELETE FROM revoked_tokens WHERE expires_at < ?", (now_ts,))
+            row = conn.execute("SELECT COUNT(*) AS cnt FROM revoked_tokens").fetchone()
+            return int(row["cnt"])
+
+    def list_security_events(self, limit: int = 20) -> list[dict[str, Any]]:
+        """Return recent authentication, rate-limit, and webhook security events."""
+        security_types = (
+            "auth_failed",
+            "auth_lockout",
+            "auth_logout",
+            "sessions_revoked",
+            "signature_invalid",
+            "signature_failed",
+            "payload_too_large",
+            "rate_limited",
+            "verify_failed",
+        )
+        placeholders = ",".join("?" for _ in security_types)
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT * FROM webhook_logs
+                WHERE event_type IN ({placeholders})
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (*security_types, limit),
+            ).fetchall()
+        return [dict(r) for r in rows]
 
     def delete_user(self, user_id: int) -> bool:
         with self.connect() as conn:
