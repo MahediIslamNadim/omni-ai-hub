@@ -45,6 +45,7 @@
         <button class="nav-item active" data-tab="overview">Overview</button>
         <button class="nav-item" data-tab="inbox">Unified Inbox</button>
         <button class="nav-item" data-tab="leads">Orders &amp; Leads</button>
+        <button class="nav-item" data-tab="comments">Comment-to-DM</button>
         <button class="nav-item" data-tab="ai-studio">AI &amp; Prompt Studio</button>
         <button class="nav-item" data-tab="kb">Knowledge Base</button>
         <button class="nav-item" data-tab="channels">Meta Channels</button>
@@ -227,6 +228,58 @@
                 <tr><td colspan="9" class="empty-state">No orders or leads captured yet.</td></tr>
               </tbody>
             </table>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-comments" class="tab-panel">
+        <div class="two-col">
+          <form id="comment-rule-form" class="card">
+            <div class="card-header">
+              <h3 id="comment-form-title">Add Comment-to-DM Rule</h3>
+              <button type="button" id="comment-reset-btn" class="btn btn-ghost btn-sm hidden">Cancel Edit</button>
+            </div>
+            <input type="hidden" id="comment-rule-id" />
+            <label class="field">
+              <span>Rule Name</span>
+              <input type="text" id="comment-name" placeholder="e.g., Price Inquiry Auto-DM" required />
+            </label>
+            <div class="grid-2">
+              <label class="field" title="Leave empty to match comments on ALL Facebook Page posts">
+                <span>Facebook Post ID (Optional)</span>
+                <input type="text" id="comment-post-id" placeholder="All posts if blank" />
+              </label>
+              <label class="field" title="Comma-separated Bengali/English keywords, or * for every comment">
+                <span>Trigger Keywords (Comma-separated or *)</span>
+                <input type="text" id="comment-keywords" placeholder="price, dam, দাম, pp, inbox, *" />
+              </label>
+            </div>
+            <label class="field">
+              <span>Auto Public Comment Reply (Use {name} for commenter name)</span>
+              <textarea id="comment-public-reply" rows="3" placeholder="ধন্যবাদ {name}! আপনার ইনবক্সে বিস্তারিত দাম ও অর্ডার লিংক পাঠিয়েছি।"></textarea>
+            </label>
+            <label class="field">
+              <span>Auto Private Messenger DM (Use {name} for commenter name)</span>
+              <textarea id="comment-private-dm" rows="4" placeholder="আসসালামু আলাইকুম {name}, আমাদের প্রোডাক্টের বিস্তারিত ও দাম এখানে দেওয়া হলো..."></textarea>
+            </label>
+            <label class="checkbox-row">
+              <input type="checkbox" id="comment-enabled" checked />
+              <span>Enabled (Trigger automatically on matching comments)</span>
+            </label>
+            <button type="submit" class="btn btn-primary">Save Rule</button>
+          </form>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>Active Comment-to-DM Rules</h3>
+              <label class="switch-pill" title="Enable or pause Facebook Post Comment-to-DM automation">
+                <input type="checkbox" id="toggle-comment-auto" />
+                <span>Comment-to-DM</span>
+              </label>
+            </div>
+            <div id="comment-rules-list" class="kb-list">
+              <div class="empty-state">No Comment-to-DM rules yet. Add a keyword rule to auto-reply &amp; DM commenters.</div>
+            </div>
           </div>
         </div>
       </section>

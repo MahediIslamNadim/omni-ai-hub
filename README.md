@@ -4,6 +4,7 @@ Self-hosted, Docker-free (`venv` + `systemd` + `Nginx`) production web applicati
 
 ## Key Production Features
 - **Zero-SSH Configuration:** Manage System Prompt, Knowledge Base, LLM endpoints (`freellmapi`, Gemini OpenAI-compatible API, OpenAI, Groq), and Meta tokens directly in the Web UI.
+- **Facebook Post Comment-to-DM Automation:** Handles Meta Page `feed` comment webhooks with a Web UI **Comment-to-DM** keyword rule manager (post-specific or all-posts rules, `{name}` templates, duplicate protection), automatically posting a public comment reply and sending a private Messenger DM.
 - **Auto Human Handoff & Telegram Alerts:** Automatically detects angry complaints, refund/damage disputes, human-agent requests, or custom keywords in Bengali, Banglish, and English—immediately pauses AI for that customer, sends a polite acknowledgment, and pushes an instant **Telegram Bot** alert (also alerts on every newly captured order).
 - **Smart Order & Lead Capture:** Automatically extracts customer name, Bangladesh/international phone number (including Bengali digits), address, and product/service from Bengali, Banglish, and English chats into SQLite, with a dedicated **Orders & Leads** dashboard tab, inline status management (`new`, `confirmed`, `completed`, `cancelled`), and UTF-8 Excel-ready **CSV Export**.
 - **Voice Note & Image (Multimodal) Support:** Automatically downloads incoming WhatsApp (Meta Media API) and Messenger images and voice notes (with configurable MB size limit) and passes them to multimodal LLMs (`image_url` + `input_audio`) so the AI can understand photos and Bengali/English voice messages.
@@ -39,6 +40,7 @@ Self-hosted, Docker-free (`venv` + `systemd` + `Nginx`) production web applicati
    - Go to **AI & Prompt Studio** -> enter your primary `freellmapi` URL (e.g., `http://127.0.0.1:8000/v1`) and optionally enable a Secondary / Fallback LLM (e.g., Gemini OpenAI-compatible API `https://generativelanguage.googleapis.com/v1beta/openai/` or Groq), Multimodal Image/Voice Note handling, and Smart Order & Lead Capture -> click **Run Live Test**.
    - Go to **Knowledge Base** -> add your business services, prices, and FAQs.
    - Go to **Orders & Leads** -> track auto-captured customer orders/leads, update statuses, or export to CSV.
+   - Go to **Comment-to-DM** -> add keyword rules for Facebook post comments (subscribe to the `feed` webhook field in Meta Developer Portal) to auto-reply publicly and send private Messenger DMs.
    - Go to **Meta Channels** -> copy the **Callback URL** and **Verify Token**, paste them into Meta Developer Portal (WhatsApp & Messenger Webhooks), save your App Secret, Phone Number ID, Page ID, and Access Tokens, and optionally configure your **Telegram Bot Token + Chat ID** for instant handoff and new order alerts.
 
 ## Useful Service Commands

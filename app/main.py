@@ -19,6 +19,7 @@ from app import llm_client, meta_client, telegram_client
 from app.config import COOKIE_SECURE, SESSION_TTL_SECONDS
 from app.database import Database
 from app.debouncer import MessageDebouncer
+from app.comment_automation import extract_facebook_comments, process_facebook_comment
 from app.processor import dispatch_ai_reply, enqueue_inbound_message, extract_meta_messages
 from app.security import (
     create_session_token,
@@ -84,6 +85,15 @@ class LeadUpdatePayload(BaseModel):
     notes: str | None = Field(default=None, max_length=500)
 
 
+class CommentRulePayload(BaseModel):
+    name: str = Field(..., min_length=2, max_length=120)
+    post_id: str = Field(default="", max_length=120)
+    keywords: str = Field(default="", max_length=400)
+    public_reply: str = Field(default="", max_length=2000)
+    private_dm: str = Field(default="", max_length=1900)
+    enabled: bool = True
+
+
 def _csv_safe(value: Any) -> str:
     """Prevent spreadsheet formula injection when exporting CSV cells."""
     text = str(value or "")
@@ -105,7 +115,7 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
         yield
         await debouncer.flush_all()
 
-    app = FastAPI(title="OmniAI Hub", version="1.5.0", lifespan=lifespan)
+    app = FastAPI(title="OmniAI Hub", version="1.6.0", lifespan=lifespan)
     app.state.db = db
     app.state.debouncer = debouncer
 
@@ -215,6 +225,10 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
         for item in messages:
             background_tasks.add_task(enqueue_inbound_message, repo, app.state.debouncer, item)
 
+        comments = extract_facebook_comments(payload)
+        for comment in comments:
+            background_tasks.add_task(process_facebook_comment, repo, comment)
+
         if messages:
             repo.add_webhook_log(
                 messages[0].platform,
@@ -222,7 +236,14 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
                 200,
                 f"Queued {len(messages)} inbound message(s)",
             )
-        return {"status": "received", "queued": len(messages)}
+        if comments:
+            repo.add_webhook_log(
+                "messenger",
+                "comment_received",
+                200,
+                f"Queued {len(comments)} Facebook post comment(s)",
+            )
+        return {"status": "received", "queued": len(messages), "comments_queued": len(comments)}
 
     @app.get("/api/stats")
     async def api_stats(_: dict = Depends(require_admin), repo: Database = Depends(get_db)) -> dict[str, Any]:
@@ -512,6 +533,64 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
             media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": 'attachment; filename="omni-ai-leads.csv"'},
         )
+
+    # --- Facebook Comment-to-DM Rules API ---
+
+    @app.get("/api/comment-rules")
+    async def api_list_comment_rules(
+        _: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> list[dict[str, Any]]:
+        return repo.list_comment_rules(only_enabled=False)
+
+    @app.post("/api/comment-rules", status_code=201)
+    async def api_create_comment_rule(
+        body: CommentRulePayload,
+        _: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        if not body.public_reply.strip() and not body.private_dm.strip():
+            raise HTTPException(status_code=400, detail="Provide at least a Public Reply or a Private DM message.")
+        return repo.create_comment_rule(
+            name=body.name,
+            post_id=body.post_id,
+            keywords=body.keywords,
+            public_reply=body.public_reply,
+            private_dm=body.private_dm,
+            enabled=body.enabled,
+        )
+
+    @app.put("/api/comment-rules/{rule_id}")
+    async def api_update_comment_rule(
+        rule_id: int,
+        body: CommentRulePayload,
+        _: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        if not body.public_reply.strip() and not body.private_dm.strip():
+            raise HTTPException(status_code=400, detail="Provide at least a Public Reply or a Private DM message.")
+        updated = repo.update_comment_rule(
+            rule_id,
+            name=body.name,
+            post_id=body.post_id,
+            keywords=body.keywords,
+            public_reply=body.public_reply,
+            private_dm=body.private_dm,
+            enabled=body.enabled,
+        )
+        if not updated:
+            raise HTTPException(status_code=404, detail="Comment rule not found.")
+        return updated
+
+    @app.delete("/api/comment-rules/{rule_id}")
+    async def api_delete_comment_rule(
+        rule_id: int,
+        _: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, bool]:
+        if not repo.delete_comment_rule(rule_id):
+            raise HTTPException(status_code=404, detail="Comment rule not found.")
+        return {"deleted": True}
 
     @app.get("/api/logs")
     async def api_logs(

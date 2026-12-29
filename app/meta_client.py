@@ -248,3 +248,64 @@ async def send_messenger_typing(
     finally:
         if owns_client:
             await client.aclose()
+
+
+async def reply_to_facebook_comment(
+    *,
+    comment_id: str,
+    page_access_token: str,
+    message: str,
+    http_client: httpx.AsyncClient | None = None,
+) -> str:
+    """Post a public reply to a Facebook Page post comment via Graph API."""
+    if not page_access_token or not comment_id:
+        raise ValueError("Facebook Page Access Token and Comment ID are required.")
+    url = f"https://graph.facebook.com/{META_GRAPH_VERSION}/{comment_id}/comments"
+    owns_client = http_client is None
+    client = http_client or httpx.AsyncClient(timeout=15.0)
+    try:
+        resp = await client.post(
+            url,
+            params={"access_token": page_access_token},
+            json={"message": (message or "").strip()[:8000]},
+        )
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Facebook Comment Reply API {resp.status_code}: {resp.text[:300]}")
+        data = resp.json()
+        return str(data.get("id") or "")
+    finally:
+        if owns_client:
+            await client.aclose()
+
+
+async def send_messenger_private_reply(
+    *,
+    page_id: str,
+    comment_id: str,
+    page_access_token: str,
+    text: str,
+    http_client: httpx.AsyncClient | None = None,
+) -> str:
+    """Send a Private Reply DM in Messenger triggered by a Facebook Page post comment."""
+    if not page_access_token or not comment_id:
+        raise ValueError("Facebook Page Access Token and Comment ID are required.")
+    target_page = (page_id or "me").strip() or "me"
+    url = f"https://graph.facebook.com/{META_GRAPH_VERSION}/{target_page}/messages"
+    owns_client = http_client is None
+    client = http_client or httpx.AsyncClient(timeout=15.0)
+    try:
+        resp = await client.post(
+            url,
+            params={"access_token": page_access_token},
+            json={
+                "recipient": {"comment_id": comment_id},
+                "message": {"text": (text or "").strip()[:1900]},
+            },
+        )
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Facebook Private Reply API {resp.status_code}: {resp.text[:300]}")
+        data = resp.json()
+        return str(data.get("message_id") or "")
+    finally:
+        if owns_client:
+            await client.aclose()

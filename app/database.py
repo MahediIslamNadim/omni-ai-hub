@@ -56,6 +56,7 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "telegram_chat_id": "",
     "telegram_alert_on_handoff": "true",
     "telegram_alert_on_order": "true",
+    "comment_automation_enabled": "true",
     "meta_verify_token": "",
     "meta_app_secret": "",
     "whatsapp_phone_number_id": "",
@@ -199,6 +200,26 @@ class Database:
 
                 CREATE INDEX IF NOT EXISTS idx_leads_contact
                     ON leads(contact_id);
+
+                CREATE TABLE IF NOT EXISTS comment_rules (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    post_id TEXT NOT NULL DEFAULT '',
+                    keywords TEXT NOT NULL DEFAULT '',
+                    public_reply TEXT NOT NULL DEFAULT '',
+                    private_dm TEXT NOT NULL DEFAULT '',
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    hits_count INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS processed_comments (
+                    comment_id TEXT PRIMARY KEY,
+                    post_id TEXT NOT NULL DEFAULT '',
+                    rule_id INTEGER REFERENCES comment_rules(id) ON DELETE SET NULL,
+                    created_at TEXT NOT NULL
+                );
                 """
             )
             now = utc_now()
@@ -613,6 +634,113 @@ class Database:
         with self.connect() as conn:
             cur = conn.execute("DELETE FROM leads WHERE id = ?", (lead_id,))
             return cur.rowcount > 0
+
+    # --- Facebook Comment-to-DM Rules ---
+
+    def list_comment_rules(self, only_enabled: bool = False) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM comment_rules"
+        if only_enabled:
+            sql += " WHERE enabled = 1"
+        sql += " ORDER BY id DESC"
+        with self.connect() as conn:
+            return [dict(r) for r in conn.execute(sql).fetchall()]
+
+    def create_comment_rule(
+        self,
+        *,
+        name: str,
+        post_id: str = "",
+        keywords: str = "",
+        public_reply: str = "",
+        private_dm: str = "",
+        enabled: bool = True,
+    ) -> dict[str, Any]:
+        now = utc_now()
+        with self.connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO comment_rules (name, post_id, keywords, public_reply, private_dm, enabled, hits_count, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
+                """,
+                (
+                    name.strip(),
+                    post_id.strip(),
+                    keywords.strip(),
+                    public_reply.strip(),
+                    private_dm.strip(),
+                    1 if enabled else 0,
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM comment_rules WHERE id = ?", (cur.lastrowid,)).fetchone()
+            return dict(row)
+
+    def update_comment_rule(
+        self,
+        rule_id: int,
+        *,
+        name: str,
+        post_id: str = "",
+        keywords: str = "",
+        public_reply: str = "",
+        private_dm: str = "",
+        enabled: bool = True,
+    ) -> dict[str, Any] | None:
+        now = utc_now()
+        with self.connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE comment_rules
+                SET name = ?, post_id = ?, keywords = ?, public_reply = ?, private_dm = ?, enabled = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    name.strip(),
+                    post_id.strip(),
+                    keywords.strip(),
+                    public_reply.strip(),
+                    private_dm.strip(),
+                    1 if enabled else 0,
+                    now,
+                    rule_id,
+                ),
+            )
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute("SELECT * FROM comment_rules WHERE id = ?", (rule_id,)).fetchone()
+            return dict(row)
+
+    def delete_comment_rule(self, rule_id: int) -> bool:
+        with self.connect() as conn:
+            cur = conn.execute("DELETE FROM comment_rules WHERE id = ?", (rule_id,))
+            return cur.rowcount > 0
+
+    def comment_processed(self, comment_id: str) -> bool:
+        if not comment_id:
+            return False
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM processed_comments WHERE comment_id = ?",
+                (comment_id,),
+            ).fetchone()
+            return row is not None
+
+    def mark_comment_processed(self, comment_id: str, post_id: str, rule_id: int | None) -> None:
+        now = utc_now()
+        with self.connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT OR IGNORE INTO processed_comments (comment_id, post_id, rule_id, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (comment_id, post_id, rule_id, now),
+            )
+            if cur.rowcount > 0 and rule_id is not None:
+                conn.execute(
+                    "UPDATE comment_rules SET hits_count = hits_count + 1, updated_at = ? WHERE id = ?",
+                    (now, rule_id),
+                )
 
     def add_webhook_log(self, platform: str, event_type: str, status_code: int, summary: str) -> None:
         with self.connect() as conn:

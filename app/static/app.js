@@ -6,6 +6,7 @@ const state = {
   selectedContact: null,
   kbItems: [],
   leads: [],
+  commentRules: [],
   pollTimer: null,
 };
 
@@ -13,6 +14,7 @@ const TAB_META = {
   overview: ["Overview", "Real-time control over WhatsApp Business & Facebook Messenger AI"],
   inbox: ["Unified Inbox", "Monitor live conversations, pause AI, and reply manually"],
   leads: ["Orders & Leads", "Auto-captured customer orders, phone numbers, addresses, and CSV export"],
+  comments: ["Facebook Comment-to-DM", "Auto-reply to Facebook post comments and send private Messenger DMs by keyword"],
   "ai-studio": ["AI & Prompt Studio", "Configure your LLM endpoint, persona, and run live tests"],
   kb: ["Knowledge Base", "Manage verified business facts, pricing, and policies for AI"],
   channels: ["Meta Channels", "Configure WhatsApp Cloud API, Facebook Page, and Webhook security"],
@@ -95,6 +97,7 @@ document.getElementById("auth-form").addEventListener("submit", async (e) => {
       body: JSON.stringify({ username, password }),
     });
     await checkAuth();
+
   } catch (err) {
     errEl.textContent = err.message;
     errEl.classList.remove("hidden");
@@ -118,6 +121,7 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
     document.getElementById("page-desc").textContent = TAB_META[tab][1];
     if (tab === "inbox") loadContacts().catch(() => {});
     if (tab === "leads") loadLeads().catch(() => {});
+    if (tab === "comments") loadCommentRules().catch(() => {});
     if (tab === "kb") loadKB().catch(() => {});
   });
 });
@@ -126,7 +130,7 @@ document.getElementById("refresh-btn").addEventListener("click", () => loadAllDa
 
 /* --- Loaders --- */
 async function loadAllData() {
-  await Promise.all([loadSettings(), loadStatsAndLogs(), loadKB(), loadContacts(), loadLeads()]);
+  await Promise.all([loadSettings(), loadStatsAndLogs(), loadKB(), loadContacts(), loadLeads(), loadCommentRules()]);
 }
 
 async function loadSettings() {
@@ -136,6 +140,7 @@ async function loadSettings() {
   document.getElementById("master-ai-toggle").checked = s.ai_master_enabled === "true";
   document.getElementById("toggle-wa").checked = s.whatsapp_enabled === "true";
   document.getElementById("toggle-fb").checked = s.messenger_enabled === "true";
+  document.getElementById("toggle-comment-auto").checked = s.comment_automation_enabled !== "false";
 
   for (const formId of ["ai-settings-form", "meta-settings-form"]) {
     const form = document.getElementById(formId);
@@ -191,6 +196,7 @@ async function updateQuickToggle(key, checked, label) {
 document.getElementById("master-ai-toggle").addEventListener("change", (e) => updateQuickToggle("ai_master_enabled", e.target.checked, "Master AI"));
 document.getElementById("toggle-wa").addEventListener("change", (e) => updateQuickToggle("whatsapp_enabled", e.target.checked, "WhatsApp AI"));
 document.getElementById("toggle-fb").addEventListener("change", (e) => updateQuickToggle("messenger_enabled", e.target.checked, "Messenger AI"));
+document.getElementById("toggle-comment-auto").addEventListener("change", (e) => updateQuickToggle("comment_automation_enabled", e.target.checked, "Comment-to-DM"));
 
 /* --- Save AI & Meta Settings --- */
 function collectForm(form) {
@@ -512,6 +518,92 @@ document.getElementById("manual-reply-form").addEventListener("submit", async (e
     await loadThread(state.selectedContactId);
     await loadContacts();
     showToast("Manual reply sent.");
+  } catch (err) {
+    showToast(err.message);
+  }
+});
+
+
+/* --- Facebook Comment-to-DM Rules --- */
+async function loadCommentRules() {
+  state.commentRules = await api("/api/comment-rules");
+  const list = document.getElementById("comment-rules-list");
+  if (!state.commentRules.length) {
+    list.innerHTML = `<div class="empty-state">No Comment-to-DM rules yet. Add a keyword rule to auto-reply &amp; DM commenters.</div>`;
+    return;
+  }
+  list.innerHTML = state.commentRules
+    .map(
+      (r) => `
+      <div class="kb-card">
+        <div class="kb-card-top">
+          <div>
+            <strong>${esc(r.name)}</strong>
+            <span class="badge ${r.enabled ? "badge-ok" : "badge-paused"}">${r.enabled ? "Active" : "Disabled"}</span>
+            <span class="badge badge-fb">${r.hits_count || 0} hits</span>
+            <div class="muted small">${r.post_id ? "Post: " + esc(r.post_id) : "All Page Posts"} &middot; Keywords: ${esc(r.keywords || "*")}</div>
+          </div>
+          <div class="kb-actions">
+            <button class="btn btn-secondary btn-sm" onclick="editCommentRule(${r.id})">Edit</button>
+            <button class="btn btn-danger btn-sm" onclick="deleteCommentRule(${r.id})">Delete</button>
+          </div>
+        </div>
+        ${r.public_reply ? `<p class="small" style="margin: 8px 0 0;"><strong>Public Reply:</strong> ${esc(r.public_reply)}</p>` : ""}
+        ${r.private_dm ? `<p class="small" style="margin: 6px 0 0;"><strong>Private DM:</strong> ${esc(r.private_dm)}</p>` : ""}
+      </div>`
+    )
+    .join("");
+}
+
+window.editCommentRule = (id) => {
+  const r = state.commentRules.find((x) => x.id === id);
+  if (!r) return;
+  document.getElementById("comment-rule-id").value = r.id;
+  document.getElementById("comment-name").value = r.name;
+  document.getElementById("comment-post-id").value = r.post_id || "";
+  document.getElementById("comment-keywords").value = r.keywords || "";
+  document.getElementById("comment-public-reply").value = r.public_reply || "";
+  document.getElementById("comment-private-dm").value = r.private_dm || "";
+  document.getElementById("comment-enabled").checked = Boolean(r.enabled);
+  document.getElementById("comment-form-title").textContent = "Edit Comment-to-DM Rule";
+  document.getElementById("comment-reset-btn").classList.remove("hidden");
+};
+
+window.deleteCommentRule = async (id) => {
+  if (!confirm("Delete this Comment-to-DM rule?")) return;
+  await api(`/api/comment-rules/${id}`, { method: "DELETE" });
+  await loadCommentRules();
+  showToast("Comment-to-DM rule deleted.");
+};
+
+function resetCommentForm() {
+  document.getElementById("comment-rule-form").reset();
+  document.getElementById("comment-rule-id").value = "";
+  document.getElementById("comment-enabled").checked = true;
+  document.getElementById("comment-form-title").textContent = "Add Comment-to-DM Rule";
+  document.getElementById("comment-reset-btn").classList.add("hidden");
+}
+document.getElementById("comment-reset-btn").addEventListener("click", resetCommentForm);
+
+document.getElementById("comment-rule-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const id = document.getElementById("comment-rule-id").value;
+  const payload = {
+    name: document.getElementById("comment-name").value.trim(),
+    post_id: document.getElementById("comment-post-id").value.trim(),
+    keywords: document.getElementById("comment-keywords").value.trim(),
+    public_reply: document.getElementById("comment-public-reply").value.trim(),
+    private_dm: document.getElementById("comment-private-dm").value.trim(),
+    enabled: document.getElementById("comment-enabled").checked,
+  };
+  try {
+    await api(id ? `/api/comment-rules/${id}` : "/api/comment-rules", {
+      method: id ? "PUT" : "POST",
+      body: JSON.stringify(payload),
+    });
+    resetCommentForm();
+    await loadCommentRules();
+    showToast("Comment-to-DM rule saved.");
   } catch (err) {
     showToast(err.message);
   }

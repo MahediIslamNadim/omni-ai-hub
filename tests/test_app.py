@@ -16,11 +16,12 @@ from fastapi.testclient import TestClient
 
 from app.database import Database
 from app.debouncer import MessageDebouncer
+from app.comment_automation import extract_facebook_comments, match_comment_rule, render_template
 from app.handoff import detect_handoff_trigger
 from app.lead_extractor import extract_lead_from_chat
 from app.llm_client import LLMResult, generate_ai_reply, retrieve_relevant_kb
 from app.main import create_app
-from app.meta_client import download_messenger_media, download_whatsapp_media
+from app.meta_client import download_messenger_media, download_whatsapp_media, reply_to_facebook_comment, send_messenger_private_reply
 from app.processor import InboundMessage, MediaAttachment, dispatch_ai_reply, enqueue_inbound_message, extract_meta_messages
 from app.security import SECRET_MASK
 
@@ -1016,3 +1017,191 @@ def test_new_order_telegram_alert_token_masking_and_test_endpoint(tmp_path: Path
         assert any(l["event_type"] == "telegram_alert_error" for l in logs)
 
     asyncio.run(_run_order())
+
+
+def test_extract_facebook_comments_and_rule_matching() -> None:
+    """Extracts Facebook Page feed comments, ignores Page self-comments, and prioritizes post-specific rules."""
+    payload = {
+        "object": "page",
+        "entry": [
+            {
+                "id": "PAGE_100",
+                "changes": [
+                    {
+                        "field": "feed",
+                        "value": {
+                            "item": "comment",
+                            "verb": "add",
+                            "post_id": "PAGE_100_POST_1",
+                            "comment_id": "CMT_001",
+                            "from": {"id": "USER_77", "name": "Sadia Akter"},
+                            "message": "ভাই এটার দাম কত? pp",
+                        },
+                    },
+                    {
+                        "field": "feed",
+                        "value": {
+                            "item": "comment",
+                            "verb": "add",
+                            "post_id": "PAGE_100_POST_1",
+                            "comment_id": "CMT_SELF",
+                            "from": {"id": "PAGE_100", "name": "My Business Page"},
+                            "message": "ইনবক্স চেক করুন!",
+                        },
+                    },
+                ],
+            }
+        ],
+    }
+    comments = extract_facebook_comments(payload)
+    assert len(comments) == 1
+    assert comments[0].comment_id == "CMT_001"
+    assert comments[0].sender_name == "Sadia Akter"
+
+    rules = [
+        {"id": 1, "name": "Global Price", "post_id": "", "keywords": "দাম, price", "enabled": 1},
+        {"id": 2, "name": "Post 1 Special", "post_id": "PAGE_100_POST_1", "keywords": "pp, দাম", "enabled": 1},
+    ]
+    matched = match_comment_rule(comments[0], rules)
+    assert matched is not None
+    assert matched["id"] == 2
+    assert render_template("ধন্যবাদ {name}!", comments[0].sender_name) == "ধন্যবাদ Sadia Akter!"
+
+
+def test_comment_to_dm_webhook_end_to_end_and_deduplication(tmp_path: Path) -> None:
+    """Signed Facebook feed comment webhook triggers public reply + private DM once and deduplicates retries."""
+    app = create_app(db_path=tmp_path / "comment_e2e.db")
+    client = TestClient(app)
+    client.post("/api/auth/setup", json={"username": "nadim", "password": "StrongPassword123!"})
+    client.put(
+        "/api/settings",
+        json={
+            "meta_app_secret": "fb_secret_key",
+            "messenger_page_id": "PAGE_200",
+            "messenger_page_token": "EAA_PAGE_TOKEN",
+            "comment_automation_enabled": "true",
+        },
+    )
+
+    rule_res = client.post(
+        "/api/comment-rules",
+        json={
+            "name": "Price Auto DM",
+            "post_id": "",
+            "keywords": "price, দাম, pp",
+            "public_reply": "ধন্যবাদ {name}! আপনার ইনবক্সে দাম পাঠিয়েছি।",
+            "private_dm": "আসসালামু আলাইকুম {name}, অরিজিনাল ডিসপ্লের দাম ২,৫০০ টাকা।",
+            "enabled": True,
+        },
+    )
+    assert rule_res.status_code == 201
+    rule_id = rule_res.json()["id"]
+
+    feed_payload = {
+        "object": "page",
+        "entry": [
+            {
+                "id": "PAGE_200",
+                "changes": [
+                    {
+                        "field": "feed",
+                        "value": {
+                            "item": "comment",
+                            "verb": "add",
+                            "post_id": "PAGE_200_POST_99",
+                            "comment_id": "CMT_999",
+                            "from": {"id": "USER_88", "name": "Mehedi"},
+                            "message": "Price koto vai?",
+                        },
+                    }
+                ],
+            }
+        ],
+    }
+    raw_bytes = json.dumps(feed_payload).encode("utf-8")
+    sig = _sign(raw_bytes, "fb_secret_key")
+
+    with (
+        patch("app.meta_client.reply_to_facebook_comment", new=AsyncMock(return_value="CMT_REPLY_1")) as mock_pub,
+        patch("app.meta_client.send_messenger_private_reply", new=AsyncMock(return_value="MID_DM_1")) as mock_dm,
+    ):
+        r1 = client.post("/webhook", content=raw_bytes, headers={"X-Hub-Signature-256": sig})
+        assert r1.status_code == 200
+        assert r1.json()["comments_queued"] == 1
+        assert mock_pub.await_count == 1
+        assert mock_dm.await_count == 1
+        assert "Mehedi" in mock_pub.await_args.kwargs["message"]
+        assert "Mehedi" in mock_dm.await_args.kwargs["text"]
+        assert mock_dm.await_args.kwargs["comment_id"] == "CMT_999"
+
+        # Meta webhook retry of same comment_id must be ignored
+        r2 = client.post("/webhook", content=raw_bytes, headers={"X-Hub-Signature-256": sig})
+        assert r2.status_code == 200
+        assert mock_pub.await_count == 1
+        assert mock_dm.await_count == 1
+
+    rules = client.get("/api/comment-rules").json()
+    assert len(rules) == 1
+    assert rules[0]["id"] == rule_id
+    assert rules[0]["hits_count"] == 1
+    logs = client.get("/api/logs").json()
+    assert any(l["event_type"] == "comment_to_dm" for l in logs)
+
+
+def test_comment_rules_api_crud_and_meta_client_endpoints(tmp_path: Path) -> None:
+    """Comment rules CRUD API validates inputs and Meta client sends exact Graph API comment/private-reply payloads."""
+    app = create_app(db_path=tmp_path / "comment_crud.db")
+    client = TestClient(app)
+    client.post("/api/auth/setup", json={"username": "nadim", "password": "StrongPassword123!"})
+
+    bad = client.post("/api/comment-rules", json={"name": "Empty", "keywords": "pp", "public_reply": "", "private_dm": ""})
+    assert bad.status_code == 400
+
+    created = client.post(
+        "/api/comment-rules",
+        json={"name": "Rule A", "keywords": "pp", "public_reply": "Check inbox", "private_dm": "Hi {name}"},
+    )
+    assert created.status_code == 201
+    rid = created.json()["id"]
+
+    updated = client.put(
+        f"/api/comment-rules/{rid}",
+        json={"name": "Rule A Updated", "post_id": "P_1", "keywords": "price", "public_reply": "", "private_dm": "DM only", "enabled": False},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["name"] == "Rule A Updated"
+    assert updated.json()["enabled"] == 0
+
+    assert client.delete(f"/api/comment-rules/{rid}").status_code == 200
+    assert client.get("/api/comment-rules").json() == []
+
+    # Verify Meta Graph API payload formats
+    seen: list[tuple[str, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((str(request.url), json.loads(request.content.decode("utf-8"))))
+        if "/comments" in str(request.url):
+            return httpx.Response(200, json={"id": "REPLY_ID_1"})
+        return httpx.Response(200, json={"message_id": "DM_ID_1"})
+
+    async def _run_http() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as hc:
+            cid = await reply_to_facebook_comment(
+                comment_id="CMT_10",
+                page_access_token="TOK",
+                message="Inbox checked!",
+                http_client=hc,
+            )
+            assert cid == "REPLY_ID_1"
+            mid = await send_messenger_private_reply(
+                page_id="PAGE_10",
+                comment_id="CMT_10",
+                page_access_token="TOK",
+                text="Hello via DM",
+                http_client=hc,
+            )
+            assert mid == "DM_ID_1"
+
+    asyncio.run(_run_http())
+    assert seen[0][1] == {"message": "Inbox checked!"}
+    assert seen[1][1] == {"recipient": {"comment_id": "CMT_10"}, "message": {"text": "Hello via DM"}}
