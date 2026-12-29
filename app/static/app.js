@@ -13,6 +13,8 @@ const state = {
   cannedReplies: [],
   leads: [],
   commentRules: [],
+  modelChatHistory: [],
+  modelChatTargets: [],
   unreadContacts: new Set(),
   unreadInboxCount: 0,
   unreadLeadsCount: 0,
@@ -31,6 +33,7 @@ const TAB_META = {
   leads: ["Orders & Leads", "Auto-captured customer orders, phone numbers, addresses, and CSV export"],
   comments: ["Facebook Comment-to-DM", "Auto-reply to Facebook post comments and send private Messenger DMs by keyword"],
   "ai-studio": ["Automation & Models", "Configure model endpoints, routing, office hours, and test replies"],
+  "model-chat": ["Model Test Chat", "Chat directly with your configured models to verify connectivity, routing, and replies"],
   kb: ["Knowledge Base", "Manage verified business facts, pricing, and policies for AI"],
   channels: ["Meta Channels", "Configure WhatsApp Cloud API, Facebook Page, and Webhook security"],
   "team-backups": ["Team & Backups", "Manage staff RBAC accounts (Admin vs Agent) and SQLite database backups"],
@@ -153,6 +156,7 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
       loadLeads().catch(() => {});
     }
     if (tab === "comments" && state.role === "admin") loadCommentRules().catch(() => {});
+    if (tab === "model-chat" && state.role === "admin") loadModelChatTargets().catch(() => {});
     if (tab === "kb") loadKB().catch(() => {});
     if (tab === "team-backups" && state.role === "admin") {
       loadUsers().catch(() => {});
@@ -181,7 +185,7 @@ function applyRolePermissions() {
 async function loadAllData() {
   const tasks = [loadStatsAndLogs(), loadAnalytics(), loadKB(), loadContacts(), loadLeads(), loadCannedReplies()];
   if (state.role === "admin") {
-    tasks.push(loadSettings(), loadCommentRules(), loadUsers(), loadBackups(), loadSecurityStatus(), loadMaintenanceStatus());
+    tasks.push(loadSettings(), loadCommentRules(), loadUsers(), loadBackups(), loadSecurityStatus(), loadMaintenanceStatus(), loadModelChatTargets());
   }
   await Promise.all(tasks);
 }
@@ -289,7 +293,7 @@ document.getElementById("ai-settings-form").addEventListener("submit", async (e)
     const daysHidden = document.getElementById("business-hours-days-input");
     if (daysHidden) daysHidden.value = collectBusinessDaysFromUI();
     await api("/api/settings", { method: "PUT", body: JSON.stringify(collectForm(e.target)) });
-    await Promise.all([loadSettings(), loadStatsAndLogs()]);
+    await Promise.all([loadSettings(), loadStatsAndLogs(), loadModelChatTargets()]);
     showToast("AI, Prompt & Schedule settings saved.");
   } catch (err) {
     showToast(err.message);
@@ -1570,4 +1574,162 @@ if (maintenanceForm) {
       }
     }
   });
+}
+
+
+/* --- Interactive Model Test Chat --- */
+async function loadModelChatTargets() {
+  if (state.role !== "admin") return;
+  const select = document.getElementById("model-chat-target");
+  if (!select) return;
+  const prev = select.value;
+  try {
+    const data = await api("/api/model-chat/targets");
+    state.modelChatTargets = data.targets || [];
+    select.innerHTML = state.modelChatTargets
+      .map((t) => {
+        const suffix = t.configured ? ` — ${t.model}` : " (Not configured)";
+        return `<option value="${esc(t.id)}">${esc(t.label)}${esc(suffix)}</option>`;
+      })
+      .join("");
+    if (prev && state.modelChatTargets.some((t) => t.id === prev)) {
+      select.value = prev;
+    }
+    updateModelChatStatusHint();
+  } catch (_) {}
+}
+
+function updateModelChatStatusHint() {
+  const select = document.getElementById("model-chat-target");
+  const statusEl = document.getElementById("model-chat-status");
+  if (!select || !statusEl) return;
+  const chosen = state.modelChatTargets.find((t) => t.id === select.value);
+  if (!chosen) return;
+  statusEl.textContent = chosen.configured
+    ? `Active target: ${chosen.model}`
+    : `${chosen.label} is not configured yet in Automation & Models.`;
+}
+
+function renderModelChatMessages() {
+  const box = document.getElementById("model-chat-messages");
+  if (!box) return;
+  if (!state.modelChatHistory.length) {
+    box.innerHTML = '<div class="empty-state full-center">Send a message or click Ping Test to verify if your AI model responds properly.</div>';
+    return;
+  }
+  box.innerHTML = state.modelChatHistory
+    .map((m) => {
+      const cls = m.role === "user" ? "model-chat-user" : m.isError ? "model-chat-error" : "model-chat-ai";
+      return `
+        <div class="model-chat-bubble ${cls}">
+          <div>${esc(m.content)}</div>
+          ${m.meta ? `<div class="model-chat-meta">${esc(m.meta)}</div>` : ""}
+        </div>`;
+    })
+    .join("");
+  box.scrollTop = box.scrollHeight;
+}
+
+async function sendModelChatMessage(text) {
+  const trimmed = (text || "").trim();
+  if (!trimmed) return;
+  const target = document.getElementById("model-chat-target")?.value || "auto";
+  const useKb = Boolean(document.getElementById("model-chat-use-kb")?.checked);
+  const useSystemPrompt = Boolean(document.getElementById("model-chat-use-prompt")?.checked);
+  const sendBtn = document.getElementById("model-chat-send-btn");
+  const pingBtn = document.getElementById("model-chat-ping-btn");
+  const statusEl = document.getElementById("model-chat-status");
+
+  const priorHistory = state.modelChatHistory
+    .filter((m) => !m.isError && (m.role === "user" || m.role === "assistant"))
+    .slice(-20)
+    .map((m) => ({ role: m.role, content: m.content }));
+
+  state.modelChatHistory.push({
+    role: "user",
+    content: trimmed,
+    meta: `You · ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`,
+  });
+  renderModelChatMessages();
+
+  if (sendBtn) {
+    sendBtn.disabled = true;
+    sendBtn.textContent = "Waiting...";
+  }
+  if (pingBtn) pingBtn.disabled = true;
+  if (statusEl) statusEl.textContent = "Calling model...";
+
+  try {
+    const res = await api("/api/model-chat", {
+      method: "POST",
+      body: JSON.stringify({
+        message: trimmed,
+        history: priorHistory,
+        target,
+        use_kb: useKb,
+        use_system_prompt: useSystemPrompt,
+      }),
+    });
+    const kbNote = res.matched_kb && res.matched_kb.length ? ` · KB: ${res.matched_kb.length}` : "";
+    const fbNote = res.fallback_reason ? ` · Failover: ${res.fallback_reason}` : "";
+    const meta = `${res.model_used || target} (${res.provider_used || "primary"}) · ${res.latency_ms} ms · ${res.tokens_used} tokens${kbNote}${fbNote}`;
+    state.modelChatHistory.push({
+      role: "assistant",
+      content: res.reply,
+      meta,
+      isError: false,
+    });
+    if (statusEl) statusEl.textContent = `Connected — ${res.model_used || target} replied in ${res.latency_ms} ms`;
+    loadAnalytics().catch(() => {});
+  } catch (err) {
+    state.modelChatHistory.push({
+      role: "assistant",
+      content: `Model Error: ${err.message}`,
+      meta: `Failed · target: ${target}`,
+      isError: true,
+    });
+    if (statusEl) statusEl.textContent = `Error: ${err.message}`;
+    loadAnalytics().catch(() => {});
+  } finally {
+    if (sendBtn) {
+      sendBtn.disabled = false;
+      sendBtn.textContent = "Send";
+    }
+    if (pingBtn) pingBtn.disabled = false;
+    renderModelChatMessages();
+  }
+}
+
+const modelChatForm = document.getElementById("model-chat-form");
+if (modelChatForm) {
+  modelChatForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const input = document.getElementById("model-chat-input");
+    const msg = input.value.trim();
+    if (!msg) return;
+    input.value = "";
+    await sendModelChatMessage(msg);
+    input.focus();
+  });
+}
+
+const modelChatPingBtn = document.getElementById("model-chat-ping-btn");
+if (modelChatPingBtn) {
+  modelChatPingBtn.addEventListener("click", () => {
+    sendModelChatMessage("Hello! Reply with OK and your model name if you are working.");
+  });
+}
+
+const modelChatClearBtn = document.getElementById("model-chat-clear-btn");
+if (modelChatClearBtn) {
+  modelChatClearBtn.addEventListener("click", () => {
+    state.modelChatHistory = [];
+    renderModelChatMessages();
+    updateModelChatStatusHint();
+  });
+}
+
+const modelChatTargetSelect = document.getElementById("model-chat-target");
+if (modelChatTargetSelect) {
+  modelChatTargetSelect.addEventListener("change", updateModelChatStatusHint);
 }
