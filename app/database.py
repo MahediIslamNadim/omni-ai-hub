@@ -6,7 +6,7 @@ import secrets
 import sqlite3
 import time
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -276,6 +276,27 @@ class Database:
 
                 CREATE INDEX IF NOT EXISTS idx_webhook_logs_event_id
                     ON webhook_logs(event_type, id DESC);
+
+                CREATE TABLE IF NOT EXISTS llm_usage_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    contact_id INTEGER REFERENCES contacts(id) ON DELETE SET NULL,
+                    platform TEXT NOT NULL DEFAULT 'simulator',
+                    route_used TEXT NOT NULL DEFAULT 'text',
+                    provider_used TEXT NOT NULL DEFAULT 'primary',
+                    model_used TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'ok' CHECK(status IN ('ok', 'fallback', 'error')),
+                    tokens_used INTEGER NOT NULL DEFAULT 0,
+                    latency_ms INTEGER NOT NULL DEFAULT 0,
+                    fallback_reason TEXT NOT NULL DEFAULT '',
+                    error_detail TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_llm_usage_created_at
+                    ON llm_usage_logs(created_at DESC);
+
+                CREATE INDEX IF NOT EXISTS idx_llm_usage_route_status
+                    ON llm_usage_logs(route_used, status);
                 """
             )
             # Backward-compatible migration for existing databases created before Step 9 RBAC
@@ -1286,4 +1307,270 @@ class Database:
             "ai_master_enabled": settings.get("ai_master_enabled") == "true",
             "whatsapp_enabled": settings.get("whatsapp_enabled") == "true",
             "messenger_enabled": settings.get("messenger_enabled") == "true",
+        }
+
+    # --- LLM Telemetry & Multi-Day Analytics (v1.13.0) ---
+    def log_llm_usage(
+        self,
+        *,
+        contact_id: int | None = None,
+        platform: str = "simulator",
+        route_used: str = "text",
+        provider_used: str = "primary",
+        model_used: str = "",
+        status: str = "ok",
+        tokens_used: int = 0,
+        latency_ms: int = 0,
+        fallback_reason: str = "",
+        error_detail: str = "",
+        created_at: str | None = None,
+    ) -> int:
+        safe_status = status if status in ("ok", "fallback", "error") else "ok"
+        ts = created_at or utc_now()
+        with self.connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO llm_usage_logs (
+                    contact_id, platform, route_used, provider_used, model_used,
+                    status, tokens_used, latency_ms, fallback_reason, error_detail, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    contact_id,
+                    (platform or "simulator").strip()[:32],
+                    (route_used or "text").strip()[:32],
+                    (provider_used or "primary").strip()[:32],
+                    (model_used or "").strip()[:120],
+                    safe_status,
+                    max(0, int(tokens_used or 0)),
+                    max(0, int(latency_ms or 0)),
+                    (fallback_reason or "").strip()[:500],
+                    (error_detail or "").strip()[:500],
+                    ts,
+                ),
+            )
+            return int(cur.lastrowid)
+
+    def list_llm_usage_logs(self, days: int = 30, limit: int = 5000) -> list[dict[str, Any]]:
+        safe_days = max(1, min(90, int(days or 30)))
+        safe_limit = max(1, min(10000, int(limit or 5000)))
+        since_day = (datetime.now(timezone.utc) - timedelta(days=safe_days - 1)).strftime("%Y-%m-%d")
+        since_iso = f"{since_day}T00:00:00Z"
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, contact_id, platform, route_used, provider_used, model_used,
+                       status, tokens_used, latency_ms, fallback_reason, error_detail, created_at
+                FROM llm_usage_logs
+                WHERE created_at >= ?
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (since_iso, safe_limit),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_analytics_summary(self, days: int = 7) -> dict[str, Any]:
+        safe_days = max(1, min(90, int(days or 7)))
+        today_utc = datetime.now(timezone.utc).date()
+        start_date = today_utc - timedelta(days=safe_days - 1)
+        since_iso = f"{start_date.isoformat()}T00:00:00Z"
+
+        date_keys = [(start_date + timedelta(days=i)).isoformat() for i in range(safe_days)]
+        daily_map: dict[str, dict[str, Any]] = {
+            d: {
+                "date": d,
+                "inbound": 0,
+                "ai_replies": 0,
+                "human_replies": 0,
+                "leads": 0,
+                "tokens": 0,
+            }
+            for d in date_keys
+        }
+
+        with self.connect() as conn:
+            msg_rows = conn.execute(
+                """
+                SELECT substr(created_at, 1, 10) AS day,
+                       SUM(CASE WHEN direction = 'inbound' THEN 1 ELSE 0 END) AS inbound,
+                       SUM(CASE WHEN sender_type = 'ai' AND status = 'sent' THEN 1 ELSE 0 END) AS ai_replies,
+                       SUM(CASE WHEN sender_type = 'human' AND status = 'sent' THEN 1 ELSE 0 END) AS human_replies,
+                       SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed_replies
+                FROM messages
+                WHERE created_at >= ?
+                GROUP BY day
+                """,
+                (since_iso,),
+            ).fetchall()
+
+            lead_rows = conn.execute(
+                """
+                SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS c
+                FROM leads
+                WHERE created_at >= ?
+                GROUP BY day
+                """,
+                (since_iso,),
+            ).fetchall()
+
+            llm_daily_rows = conn.execute(
+                """
+                SELECT substr(created_at, 1, 10) AS day, SUM(tokens_used) AS tokens
+                FROM llm_usage_logs
+                WHERE created_at >= ?
+                GROUP BY day
+                """,
+                (since_iso,),
+            ).fetchall()
+
+            llm_totals_row = conn.execute(
+                """
+                SELECT COUNT(*) AS total_calls,
+                       SUM(CASE WHEN status = 'fallback' THEN 1 ELSE 0 END) AS fallback_calls,
+                       SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS error_calls,
+                       SUM(tokens_used) AS total_tokens,
+                       AVG(CASE WHEN latency_ms > 0 THEN latency_ms END) AS avg_latency_ms
+                FROM llm_usage_logs
+                WHERE created_at >= ?
+                """,
+                (since_iso,),
+            ).fetchone()
+
+            route_rows = conn.execute(
+                """
+                SELECT route_used,
+                       COUNT(*) AS calls,
+                       SUM(CASE WHEN status = 'fallback' THEN 1 ELSE 0 END) AS fallback_calls,
+                       SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS error_calls,
+                       SUM(tokens_used) AS total_tokens,
+                       AVG(CASE WHEN latency_ms > 0 THEN latency_ms END) AS avg_latency_ms
+                FROM llm_usage_logs
+                WHERE created_at >= ?
+                GROUP BY route_used
+                ORDER BY calls DESC, route_used ASC
+                """,
+                (since_iso,),
+            ).fetchall()
+
+            model_rows = conn.execute(
+                """
+                SELECT CASE WHEN model_used = '' THEN '(unconfigured / default)' ELSE model_used END AS model_used,
+                       route_used,
+                       COUNT(*) AS calls,
+                       SUM(CASE WHEN status = 'fallback' THEN 1 ELSE 0 END) AS fallback_calls,
+                       SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS error_calls,
+                       SUM(tokens_used) AS total_tokens,
+                       AVG(CASE WHEN latency_ms > 0 THEN latency_ms END) AS avg_latency_ms
+                FROM llm_usage_logs
+                WHERE created_at >= ?
+                GROUP BY model_used, route_used
+                ORDER BY calls DESC, total_tokens DESC
+                """,
+                (since_iso,),
+            ).fetchall()
+
+            handoff_events = int(
+                conn.execute(
+                    """
+                    SELECT COUNT(*) AS c FROM webhook_logs
+                    WHERE event_type = 'human_handoff' AND created_at >= ?
+                    """,
+                    (since_iso,),
+                ).fetchone()["c"]
+            )
+
+            recent_llm_rows = conn.execute(
+                """
+                SELECT id, contact_id, platform, route_used, provider_used, model_used,
+                       status, tokens_used, latency_ms, fallback_reason, error_detail, created_at
+                FROM llm_usage_logs
+                WHERE created_at >= ?
+                ORDER BY id DESC
+                LIMIT 25
+                """,
+                (since_iso,),
+            ).fetchall()
+
+        inbound_total = 0
+        ai_replies_total = 0
+        human_replies_total = 0
+        failed_replies_total = 0
+        for row in msg_rows:
+            day = row["day"]
+            inb = int(row["inbound"] or 0)
+            ai_r = int(row["ai_replies"] or 0)
+            hum_r = int(row["human_replies"] or 0)
+            fail_r = int(row["failed_replies"] or 0)
+            inbound_total += inb
+            ai_replies_total += ai_r
+            human_replies_total += hum_r
+            failed_replies_total += fail_r
+            if day in daily_map:
+                daily_map[day]["inbound"] = inb
+                daily_map[day]["ai_replies"] = ai_r
+                daily_map[day]["human_replies"] = hum_r
+
+        leads_total = 0
+        for row in lead_rows:
+            day = row["day"]
+            cnt = int(row["c"] or 0)
+            leads_total += cnt
+            if day in daily_map:
+                daily_map[day]["leads"] = cnt
+
+        for row in llm_daily_rows:
+            day = row["day"]
+            if day in daily_map:
+                daily_map[day]["tokens"] = int(row["tokens"] or 0)
+
+        llm_calls = int(llm_totals_row["total_calls"] or 0)
+        fallback_calls = int(llm_totals_row["fallback_calls"] or 0)
+        error_calls = int(llm_totals_row["error_calls"] or 0)
+        total_tokens = int(llm_totals_row["total_tokens"] or 0)
+        avg_latency_ms = int(llm_totals_row["avg_latency_ms"] or 0)
+        fallback_rate_pct = round((fallback_calls / llm_calls) * 100.0, 1) if llm_calls > 0 else 0.0
+
+        return {
+            "days": safe_days,
+            "totals": {
+                "inbound_messages": inbound_total,
+                "ai_replies": ai_replies_total,
+                "human_replies": human_replies_total,
+                "failed_replies": failed_replies_total,
+                "total_tokens": total_tokens,
+                "avg_latency_ms": avg_latency_ms,
+                "llm_calls": llm_calls,
+                "fallback_calls": fallback_calls,
+                "error_calls": error_calls,
+                "fallback_rate_pct": fallback_rate_pct,
+                "new_leads": leads_total,
+                "handoff_events": handoff_events,
+            },
+            "daily": [daily_map[d] for d in date_keys],
+            "by_route": [
+                {
+                    "route_used": r["route_used"],
+                    "calls": int(r["calls"] or 0),
+                    "fallback_calls": int(r["fallback_calls"] or 0),
+                    "error_calls": int(r["error_calls"] or 0),
+                    "total_tokens": int(r["total_tokens"] or 0),
+                    "avg_latency_ms": int(r["avg_latency_ms"] or 0),
+                }
+                for r in route_rows
+            ],
+            "by_model": [
+                {
+                    "model_used": r["model_used"],
+                    "route_used": r["route_used"],
+                    "calls": int(r["calls"] or 0),
+                    "fallback_calls": int(r["fallback_calls"] or 0),
+                    "error_calls": int(r["error_calls"] or 0),
+                    "total_tokens": int(r["total_tokens"] or 0),
+                    "avg_latency_ms": int(r["avg_latency_ms"] or 0),
+                }
+                for r in model_rows
+            ],
+            "recent_llm_logs": [dict(r) for r in recent_llm_rows],
         }

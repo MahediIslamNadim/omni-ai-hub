@@ -613,6 +613,17 @@ async def dispatch_ai_reply(
         provider_used = llm_res.provider_used
         route_used = getattr(llm_res, "route_used", "text") or "text"
         model_used = getattr(llm_res, "model_used", "") or ""
+        db.log_llm_usage(
+            contact_id=contact["id"],
+            platform=item.platform,
+            route_used=route_used,
+            provider_used=provider_used,
+            model_used=model_used,
+            status="fallback" if provider_used == "fallback" else "ok",
+            tokens_used=tokens_used,
+            latency_ms=latency_ms,
+            fallback_reason=getattr(llm_res, "fallback_reason", "") or "",
+        )
         if getattr(llm_res, "transcript", ""):
             db.add_webhook_log(
                 item.platform,
@@ -630,6 +641,17 @@ async def dispatch_ai_reply(
     except Exception as exc:
         llm_error = str(exc)
         logger.exception("LLM failure for contact %s: %s", contact["id"], exc)
+        db.log_llm_usage(
+            contact_id=contact["id"],
+            platform=item.platform,
+            route_used=route_used,
+            provider_used="error",
+            model_used=model_used,
+            status="error",
+            tokens_used=0,
+            latency_ms=0,
+            error_detail=llm_error,
+        )
         reply_text = (settings.get("fallback_message") or "").strip()
         if not reply_text:
             db.record_message(
