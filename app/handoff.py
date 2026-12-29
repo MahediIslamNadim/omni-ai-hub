@@ -81,9 +81,44 @@ _ANGRY_ESCALATION_KEYWORDS = (
 )
 
 
+_MEDICAL_URGENT_KEYWORDS = (
+    "রক্তপাত",
+    "রক্ত পড়ছে",
+    "রক্ত পড়ছে",
+    "ইনফেকশন",
+    "পুঁজ",
+    "ফুলে গেছে",
+    "তীব্র ব্যথা",
+    "অতিরিক্ত ব্যথা",
+    "রিং খুলে",
+    "রিং আটকে",
+    "সেলাই খুলে",
+    "জ্বর এসেছে",
+    "ওষুধের ডোজ",
+    "কোন ওষুধ",
+    "প্রেসক্রিপশন",
+    "ডাক্তারের সাথে কথা",
+    "ডাক্তার দেখাতে",
+    "জরুরি সমস্যা",
+    "bleeding",
+    "infection",
+    "pus",
+    "swelling",
+    "severe pain",
+    "prescription",
+    "dosage",
+    "post-op",
+    "complication",
+    "emergency",
+    "doctor er sathe",
+    "rokto porche",
+    "fule geche",
+)
+
+
 @dataclass
 class HandoffTrigger:
-    category: str  # "human_request" | "refund_dispute" | "angry_escalation" | "custom_keyword"
+    category: str  # "medical_urgent" | "human_request" | "refund_dispute" | "angry_escalation" | "custom_keyword"
     matched_keyword: str
     reason: str
 
@@ -105,6 +140,14 @@ def detect_handoff_trigger(message_text: str, custom_keywords: str = "") -> Hand
                 category="custom_keyword",
                 matched_keyword=kw,
                 reason=f"Custom handoff keyword matched ({kw})",
+            )
+
+    for kw in _MEDICAL_URGENT_KEYWORDS:
+        if kw in low:
+            return HandoffTrigger(
+                category="medical_urgent",
+                matched_keyword=kw,
+                reason=f"Medical / post-op urgent inquiry detected ({kw})",
             )
 
     for kw in _ANGRY_ESCALATION_KEYWORDS:

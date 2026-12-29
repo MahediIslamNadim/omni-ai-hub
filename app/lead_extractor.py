@@ -33,6 +33,37 @@ _ORDER_KEYWORDS = (
     "কিনতে চাই",
 )
 
+
+_APPOINTMENT_KEYWORDS = (
+    "সিরিয়াল",
+    "সিরিয়াল",
+    "serial",
+    "অ্যাপয়েন্টমেন্ট",
+    "অ্যাপয়েন্টমেন্ট",
+    "appointment",
+    "বুকিং",
+    "booking",
+    "মুসলমানি",
+    "খতনা",
+    "সুন্নতে খতনা",
+    "circumcision",
+    "ডিভাইস",
+    "কসমেটিক",
+)
+
+_AGE_PATTERN = re.compile(
+    r"(?:বয়স|বয়স|age)\s*[:=\-]?\s*(\d{1,2}\s*(?:বছর|মাস|দিন|years?|yrs?|months?|mos?)|[০-৯]{1,2}\s*(?:বছর|মাস|দিন))"
+    r"|(\b\d{1,2}\s*(?:বছর|মাস|years?|yrs?|months?)\b)",
+    re.IGNORECASE,
+)
+
+_DATE_HINT_PATTERN = re.compile(
+    r"(শুক্রবার|শনিবার|রবিবার|সোমবার|মঙ্গলবার|বুধবার|বৃহস্পতিবার|আগামীকাল|কালকে|পরশু|আজকে|"
+    r"friday|saturday|sunday|monday|tuesday|wednesday|thursday|tomorrow|today|"
+    r"\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b)",
+    re.IGNORECASE,
+)
+
 _LEAD_KEYWORDS = (
     "কল দিন",
     "কল করুন",
@@ -108,7 +139,7 @@ _ADDRESS_HINTS = (
 
 @dataclass
 class ExtractedLead:
-    lead_type: str  # "order" | "lead"
+    lead_type: str  # "order" | "appointment" | "lead"
     customer_name: str
     phone: str
     address: str
@@ -200,21 +231,35 @@ def extract_lead_from_chat(
     low_current = current_message.lower()
 
     phone = extract_phone(current_message) or extract_phone(combined)
+    has_appointment_intent = any(kw in low_combined for kw in _APPOINTMENT_KEYWORDS)
     has_order_intent = any(kw in low_combined for kw in _ORDER_KEYWORDS)
     has_lead_intent = any(kw in low_current for kw in _LEAD_KEYWORDS) or any(kw in low_combined for kw in _LEAD_KEYWORDS)
 
-    # Only trigger capture when a phone number is shared, or strong order intent with address/product exists
+    normalized_combined = normalize_digits(combined)
+    age_match = _AGE_PATTERN.search(normalized_combined)
+    child_age = (age_match.group(1) or age_match.group(2)).strip() if age_match else ""
+    date_match = _DATE_HINT_PATTERN.search(normalized_combined)
+    preferred_date = date_match.group(1).strip() if date_match else ""
+
+    # Only trigger capture when a phone number is shared, or strong order/appointment intent with details exists
     address = _extract_by_patterns(current_message, _ADDRESS_PATTERNS) or _extract_by_patterns(combined, _ADDRESS_PATTERNS)
-    if not address and (phone or has_order_intent):
+    if not address and (phone or has_order_intent or has_appointment_intent):
         address = _extract_address_fallback(combined)
 
     product = _extract_by_patterns(current_message, _PRODUCT_PATTERNS) or _extract_by_patterns(combined, _PRODUCT_PATTERNS)
     if not product and kb_entries:
         product = _match_kb_product(combined, kb_entries)
+    if has_appointment_intent:
+        parts = [product or "ডিভাইস কসমেটিক মুসলমানি"]
+        if child_age:
+            parts.append(f"বয়স: {child_age}")
+        if preferred_date:
+            parts.append(f"তারিখ: {preferred_date}")
+        product = " | ".join(parts)
 
-    if not phone and not (has_order_intent and (address or product)):
+    if not phone and not ((has_order_intent or has_appointment_intent) and (address or product or child_age or preferred_date)):
         return None
-    if not phone and not has_lead_intent and not has_order_intent:
+    if not phone and not has_lead_intent and not has_order_intent and not has_appointment_intent:
         return None
 
     name = (
@@ -223,7 +268,7 @@ def extract_lead_from_chat(
         or (contact_display_name.strip() if contact_display_name else "")
     )
 
-    lead_type = "order" if has_order_intent else "lead"
+    lead_type = "appointment" if has_appointment_intent else ("order" if has_order_intent else "lead")
     notes = current_message.strip()[:300]
 
     return ExtractedLead(
