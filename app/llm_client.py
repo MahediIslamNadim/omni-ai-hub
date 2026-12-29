@@ -103,11 +103,11 @@ LLM_PROVIDER_PRESETS: list[dict[str, Any]] = [
         "name": "Google Gemini (AI Studio)",
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
         "models": {
-            "primary": "gemini-2.5-flash",
-            "fallback": "gemini-2.5-flash",
-            "vision": "gemini-2.5-flash",
-            "video": "gemini-2.5-flash",
-            "audio_direct": "gemini-2.5-flash",
+            "primary": "gemini-3.5-flash-lite",
+            "fallback": "gemini-3.5-flash-lite",
+            "vision": "gemini-3.5-flash-lite",
+            "video": "gemini-3.5-flash-lite",
+            "audio_direct": "gemini-3.5-flash-lite",
         },
         "note": "Use your Google AI Studio API key. Supports text, vision, audio, and video via OpenAI-compatible /v1beta/openai.",
     },
@@ -190,9 +190,11 @@ def _sanitize_http_error(status_code: int, body: str, endpoint: str) -> str:
         )
         return f"HTTP {status_code} ({title}) from {endpoint}{hint}"
 
-    if raw.startswith("{"):
+    if raw.startswith("{") or raw.startswith("["):
         try:
             parsed = json.loads(raw)
+            if isinstance(parsed, list) and parsed and isinstance(parsed[0], dict):
+                parsed = parsed[0]
             if isinstance(parsed, dict):
                 err = parsed.get("error")
                 if isinstance(err, dict) and err.get("message"):
@@ -492,7 +494,7 @@ async def generate_ai_reply(
     if not base_url:
         raise ValueError("LLM Base URL is not configured.")
 
-    model = (settings.get("llm_model") or "").strip() or "gemini-2.5-flash"
+    model = (settings.get("llm_model") or "").strip() or "gemini-3.5-flash-lite"
     api_key = settings.get("llm_api_key") or ""
     temperature = float(settings.get("llm_temperature") or "0.3")
     max_tokens = int(settings.get("llm_max_tokens") or "512")
@@ -731,7 +733,7 @@ async def check_all_llm_targets_health(
 ) -> dict[str, Any]:
     """Run parallel health checks across all configured LLM slots and return structured diagnostics."""
     timeout_seconds = _parse_timeout_seconds(settings.get("llm_timeout_seconds"))
-    default_model = (settings.get("llm_model") or "").strip() or "gemini-2.5-flash"
+    default_model = (settings.get("llm_model") or "").strip() or "gemini-3.5-flash-lite"
     fallback_enabled = settings.get("llm_fallback_enabled") == "true"
     audio_mode = (settings.get("llm_audio_mode") or "stt_to_text").strip().lower()
 

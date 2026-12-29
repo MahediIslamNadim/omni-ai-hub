@@ -119,3 +119,25 @@ def test_clinic_preset_endpoint_idempotent_and_rbac(tmp_path: Path) -> None:
 
         r_forbidden = client.post("/api/templates/clinic-preset")
         assert r_forbidden.status_code == 403
+
+
+def test_appointment_lead_persists_and_filters_in_sqlite(tmp_path: Path) -> None:
+    app = create_app(db_path=tmp_path / "test_step17_appt_db.db")
+    with TestClient(app) as client:
+        _setup_admin(client)
+        created = client.post(
+            "/api/leads",
+            json={
+                "lead_type": "appointment",
+                "customer_name": "Karim Uddin",
+                "phone": "01711223344",
+                "product": "ডিভাইস কসমেটিক মুসলমানি | বয়স: 5 বছর | তারিখ: শুক্রবার",
+                "address": "কাটখাল বাজার",
+            },
+        )
+        assert created.status_code == 201
+        assert created.json()["lead_type"] == "appointment"
+
+        listed = client.get("/api/leads", params={"lead_type": "appointment"}).json()
+        assert len(listed) == 1
+        assert listed[0]["phone"] == "01711223344"
