@@ -1,4 +1,4 @@
-"""Async OpenAI-compatible LLM client with KB retrieval, Multimodal support, and Multi-LLM auto-fallback."""
+"""Async OpenAI-compatible LLM client with KB retrieval, Multimodal support, Smart Model Routing, and Multi-LLM auto-fallback."""
 
 from __future__ import annotations
 
@@ -24,6 +24,8 @@ class LLMResult:
     provider_used: str = "primary"  # "primary" | "fallback"
     model_used: str = ""
     fallback_reason: str = ""
+    route_used: str = "text"  # "text" | "multimodal" | "vision" | "audio_stt" | "audio_direct" | "video"
+    transcript: str = ""
 
 
 _TOKEN_SPLIT = re.compile(r"[^\w\u0980-\u09FF]+", re.UNICODE)
@@ -100,6 +102,17 @@ def _normalize_endpoint(base_url: str) -> str:
     return cleaned if cleaned.endswith("/chat/completions") else f"{cleaned}/chat/completions"
 
 
+def _normalize_transcription_endpoint(base_url: str) -> str:
+    cleaned = base_url.strip().rstrip("/")
+    if not cleaned:
+        return ""
+    if cleaned.endswith("/audio/transcriptions"):
+        return cleaned
+    if cleaned.endswith("/chat/completions"):
+        return cleaned[: -len("/chat/completions")] + "/audio/transcriptions"
+    return f"{cleaned}/audio/transcriptions"
+
+
 def _parse_timeout_seconds(raw_val: str | None) -> float:
     try:
         val = float(raw_val or "20")
@@ -123,15 +136,18 @@ def build_user_content(
     user_message: str,
     media_items: list[dict[str, Any]] | None = None,
 ) -> str | list[dict[str, Any]]:
-    """Build plain text or OpenAI/Gemini-compatible multimodal content parts."""
+    """Build plain text or OpenAI/Gemini-compatible multimodal content parts (image, audio, video)."""
     text = (user_message or "").strip()
     if not media_items:
         return text
 
     has_image = any(m.get("kind") == "image" for m in media_items)
     has_audio = any(m.get("kind") == "audio" for m in media_items)
+    has_video = any(m.get("kind") == "video" for m in media_items)
     if not text:
-        if has_image and has_audio:
+        if has_video:
+            text = "The customer sent a video. Examine it carefully and reply helpfully in their language."
+        elif has_image and has_audio:
             text = "The customer sent an image and a voice note. Understand both and reply helpfully in their language."
         elif has_audio:
             text = "The customer sent a voice note. Listen to it carefully and reply helpfully in the same language."
@@ -162,8 +178,76 @@ def build_user_content(
                     "input_audio": {"data": b64, "format": audio_fmt},
                 }
             )
+        elif kind == "video":
+            vid_mime = mime_type if mime_type.startswith("video/") else "video/mp4"
+            parts.append(
+                {
+                    "type": "video_url",
+                    "video_url": {"url": f"data:{vid_mime};base64,{b64}"},
+                }
+            )
 
     return parts if len(parts) > 1 else text
+
+
+async def transcribe_audio_whisper(
+    *,
+    client: httpx.AsyncClient,
+    base_url: str,
+    model: str,
+    api_key: str,
+    audio_bytes: bytes,
+    mime_type: str,
+    timeout_seconds: float,
+    max_attempts: int = 2,
+) -> str:
+    """Transcribe a voice note using an OpenAI/Groq-compatible /audio/transcriptions Whisper endpoint."""
+    endpoint = _normalize_transcription_endpoint(base_url)
+    if not endpoint:
+        raise ValueError("Audio STT Base URL is not configured.")
+
+    clean_mime = (mime_type or "audio/ogg").split(";")[0].strip().lower() or "audio/ogg"
+    ext = _audio_format_from_mime(clean_mime)
+    headers: dict[str, str] = {}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    last_error: Exception | None = None
+    for attempt in range(max_attempts):
+        try:
+            resp = await client.post(
+                endpoint,
+                headers=headers,
+                files={"file": (f"voice.{ext}", audio_bytes, clean_mime)},
+                data={"model": model or "whisper-large-v3-turbo"},
+                timeout=timeout_seconds,
+            )
+            if resp.status_code in _RETRYABLE_STATUS_CODES:
+                last_error = RuntimeError(f"STT HTTP {resp.status_code} from {endpoint}")
+                if attempt < max_attempts - 1:
+                    await asyncio.sleep(0.5 * (attempt + 1))
+                    continue
+                raise last_error
+            if resp.status_code >= 400:
+                raise RuntimeError(f"STT HTTP {resp.status_code}: {resp.text[:200]}")
+
+            try:
+                data = resp.json()
+                transcript = (data.get("text") or "").strip() if isinstance(data, dict) else str(data).strip()
+            except ValueError:
+                transcript = (resp.text or "").strip()
+
+            if not transcript:
+                raise RuntimeError("Whisper STT returned an empty transcript.")
+            return transcript
+        except Exception as exc:
+            last_error = exc
+            if isinstance(exc, RuntimeError) and str(exc).startswith("STT HTTP 4") and not str(exc).startswith("STT HTTP 429"):
+                raise
+            if attempt < max_attempts - 1:
+                await asyncio.sleep(0.5 * (attempt + 1))
+
+    raise RuntimeError(f"{last_error}")
 
 
 async def _call_openai_compatible(
@@ -232,6 +316,28 @@ async def _call_openai_compatible(
     raise RuntimeError(f"{last_error}")
 
 
+def _build_messages(
+    *,
+    system_text: str,
+    history: list[dict[str, Any]],
+    user_message: str,
+    media_items: list[dict[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    messages: list[dict[str, Any]] = [{"role": "system", "content": system_text}]
+    for msg in history:
+        role = "user" if msg.get("direction") == "inbound" else "assistant"
+        content = (msg.get("content") or "").strip()
+        if content:
+            messages.append({"role": role, "content": content})
+
+    user_content = build_user_content(user_message, media_items)
+    if media_items:
+        messages.append({"role": "user", "content": user_content})
+    elif not messages or messages[-1].get("role") != "user" or messages[-1].get("content") != user_message.strip():
+        messages.append({"role": "user", "content": user_content})
+    return messages
+
+
 async def generate_ai_reply(
     *,
     settings: dict[str, str],
@@ -241,7 +347,7 @@ async def generate_ai_reply(
     media_items: list[dict[str, Any]] | None = None,
     http_client: httpx.AsyncClient | None = None,
 ) -> LLMResult:
-    """Call primary OpenAI-compatible LLM (text or multimodal) and auto-failover to secondary if configured."""
+    """Call OpenAI-compatible LLM with Smart Model Routing (Text/Vision/Audio-STT/Video) and auto-failover."""
     base_url = (settings.get("llm_base_url") or "").strip().rstrip("/")
     if not base_url:
         raise ValueError("LLM Base URL is not configured.")
@@ -258,87 +364,167 @@ async def generate_ai_reply(
     fallback_api_key = settings.get("llm_fallback_api_key") or ""
     has_fallback = fallback_enabled and bool(fallback_base_url)
 
-    relevant_kb = retrieve_relevant_kb(user_message, kb_entries)
-    system_text = build_system_prompt(
-        settings.get("system_prompt", ""),
-        settings.get("business_name", "Business"),
-        relevant_kb,
-    )
+    smart_routing = settings.get("smart_routing_enabled") == "true"
+    vision_base_url = (settings.get("llm_vision_base_url") or "").strip().rstrip("/")
+    vision_model = (settings.get("llm_vision_model") or "").strip() or model
+    vision_api_key = settings.get("llm_vision_api_key") or ""
 
-    messages: list[dict[str, Any]] = [{"role": "system", "content": system_text}]
-    for msg in history:
-        role = "user" if msg.get("direction") == "inbound" else "assistant"
-        content = (msg.get("content") or "").strip()
-        if content:
-            messages.append({"role": role, "content": content})
+    audio_mode = (settings.get("llm_audio_mode") or "stt_to_text").strip().lower()
+    audio_base_url = (settings.get("llm_audio_base_url") or "").strip().rstrip("/")
+    audio_model = (settings.get("llm_audio_model") or "").strip() or "whisper-large-v3-turbo"
+    audio_api_key = settings.get("llm_audio_api_key") or ""
 
-    user_content = build_user_content(user_message, media_items)
-    if media_items:
-        messages.append({"role": "user", "content": user_content})
-    elif not messages or messages[-1].get("role") != "user" or messages[-1].get("content") != user_message.strip():
-        messages.append({"role": "user", "content": user_content})
+    video_base_url = (settings.get("llm_video_base_url") or "").strip().rstrip("/")
+    video_model = (settings.get("llm_video_model") or "").strip() or model
+    video_api_key = settings.get("llm_video_api_key") or ""
 
     owns_client = http_client is None
     client = http_client or httpx.AsyncClient(timeout=timeout_seconds)
     started = time.perf_counter()
 
     try:
-        try:
-            text, tokens_used = await _call_openai_compatible(
-                client=client,
-                base_url=base_url,
-                model=model,
-                api_key=api_key,
-                messages=messages,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                timeout_seconds=timeout_seconds,
-                max_attempts=2 if has_fallback else 3,
-                retry_base_delay=0.5 if has_fallback else 1.0,
-            )
-            latency_ms = int((time.perf_counter() - started) * 1000)
-            return LLMResult(
-                reply_text=text,
-                tokens_used=tokens_used,
-                latency_ms=latency_ms,
-                matched_kb_titles=[item["title"] for item in relevant_kb],
-                provider_used="primary",
-                model_used=model,
-                fallback_reason="",
-            )
-        except Exception as primary_exc:
-            if not has_fallback:
-                raise RuntimeError(f"LLM request failed after retries: {primary_exc}") from primary_exc
+        effective_user_message = user_message
+        effective_media_items = media_items
+        transcript_text = ""
+        stt_fallback_note = ""
 
-            reason = str(primary_exc)[:240]
-            logger.warning("Primary LLM failed (%s); failing over to %s (%s)", reason, fallback_base_url, fallback_model)
+        has_video = bool(media_items and any(m.get("kind") == "video" for m in media_items))
+        has_image = bool(media_items and any(m.get("kind") == "image" for m in media_items))
+        has_audio = bool(media_items and any(m.get("kind") == "audio" for m in media_items))
+
+        # Step 1: Smart Routing — Whisper STT -> Text Model (saves multimodal quota on voice notes)
+        route_used = "text" if not media_items else "multimodal"
+        target_candidates: list[tuple[str, str, str, str]] = []  # (base_url, model, api_key, provider_tag)
+
+        if smart_routing and has_audio and not has_image and not has_video and audio_mode == "stt_to_text" and audio_base_url:
+            transcripts: list[str] = []
+            try:
+                for item in media_items or []:
+                    if item.get("kind") != "audio" or not item.get("data_bytes"):
+                        continue
+                    tr = await transcribe_audio_whisper(
+                        client=client,
+                        base_url=audio_base_url,
+                        model=audio_model,
+                        api_key=audio_api_key,
+                        audio_bytes=item["data_bytes"],
+                        mime_type=item.get("mime_type") or "audio/ogg",
+                        timeout_seconds=timeout_seconds,
+                    )
+                    if tr:
+                        transcripts.append(tr)
+            except Exception as stt_exc:
+                stt_fallback_note = f"Whisper STT failed ({str(stt_exc)[:140]})"
+                logger.warning("%s; falling back to direct multimodal LLM", stt_fallback_note)
+                transcripts = []
+
+            if transcripts:
+                transcript_text = " ".join(transcripts).strip()
+                prefix = effective_user_message.strip()
+                effective_user_message = (
+                    f"{prefix}\n[Voice Note Transcript]: {transcript_text}"
+                    if prefix
+                    else f"[Voice Note Transcript]: {transcript_text}"
+                )
+                effective_media_items = None
+                route_used = "audio_stt"
+                target_candidates.append((base_url, model, api_key, "primary"))
+
+        # Step 2: Smart Routing — Dedicated Video / Vision / Direct Audio endpoints
+        if not target_candidates and smart_routing and effective_media_items:
+            if has_video and video_base_url:
+                route_used = "video"
+                target_candidates.append((video_base_url, video_model, video_api_key, "primary"))
+            elif has_image and vision_base_url:
+                route_used = "vision"
+                target_candidates.append((vision_base_url, vision_model, vision_api_key, "primary"))
+            elif has_audio and audio_mode == "direct_audio" and audio_base_url:
+                route_used = "audio_direct"
+                target_candidates.append((audio_base_url, audio_model, audio_api_key, "primary"))
+
+            # If a dedicated media model was chosen, add Primary LLM as first fallback if different
+            if target_candidates:
+                ded_url, ded_model, _, _ = target_candidates[0]
+                if (ded_url, ded_model) != (base_url, model):
+                    target_candidates.append((base_url, model, api_key, "fallback"))
+
+        # Step 3: Default Primary LLM (text or unrouted multimodal)
+        if not target_candidates:
+            target_candidates.append((base_url, model, api_key, "primary"))
+
+        # Step 4: Append Secondary Fallback LLM if enabled and not already in chain
+        if has_fallback:
+            already = {(u, m) for u, m, _, _ in target_candidates}
+            if (fallback_base_url, fallback_model) not in already:
+                target_candidates.append((fallback_base_url, fallback_model, fallback_api_key, "fallback"))
+
+        relevant_kb = retrieve_relevant_kb(effective_user_message, kb_entries)
+        system_text = build_system_prompt(
+            settings.get("system_prompt", ""),
+            settings.get("business_name", "Business"),
+            relevant_kb,
+        )
+        messages = _build_messages(
+            system_text=system_text,
+            history=history,
+            user_message=effective_user_message,
+            media_items=effective_media_items,
+        )
+
+        failure_reasons: list[str] = []
+        if stt_fallback_note:
+            failure_reasons.append(stt_fallback_note)
+
+        has_chain_fallback = len(target_candidates) > 1
+        for idx, (cand_url, cand_model, cand_key, provider_tag) in enumerate(target_candidates):
+            is_first = idx == 0
             try:
                 text, tokens_used = await _call_openai_compatible(
                     client=client,
-                    base_url=fallback_base_url,
-                    model=fallback_model,
-                    api_key=fallback_api_key,
+                    base_url=cand_url,
+                    model=cand_model,
+                    api_key=cand_key,
                     messages=messages,
                     temperature=temperature,
                     max_tokens=max_tokens,
                     timeout_seconds=timeout_seconds,
-                    max_attempts=2,
-                    retry_base_delay=0.5,
+                    max_attempts=(2 if has_chain_fallback else 3) if is_first else 2,
+                    retry_base_delay=(0.5 if has_chain_fallback else 1.0) if is_first else 0.5,
                 )
                 latency_ms = int((time.perf_counter() - started) * 1000)
+                used_provider = "fallback" if (not is_first or bool(stt_fallback_note)) else provider_tag
                 return LLMResult(
                     reply_text=text,
                     tokens_used=tokens_used,
                     latency_ms=latency_ms,
                     matched_kb_titles=[item["title"] for item in relevant_kb],
-                    provider_used="fallback",
-                    model_used=fallback_model,
-                    fallback_reason=reason,
+                    provider_used=used_provider,
+                    model_used=cand_model,
+                    fallback_reason="; ".join(failure_reasons)[:240] if used_provider == "fallback" else "",
+                    route_used=route_used,
+                    transcript=transcript_text,
                 )
-            except Exception as fallback_exc:
+            except Exception as exc:
+                reason = str(exc)[:240]
+                failure_reasons.append(reason)
+                if idx < len(target_candidates) - 1:
+                    next_url, next_model, _, _ = target_candidates[idx + 1]
+                    logger.warning(
+                        "LLM target %s (%s) failed (%s); failing over to %s (%s)",
+                        cand_url,
+                        cand_model,
+                        reason,
+                        next_url,
+                        next_model,
+                    )
+                    continue
+                if len(target_candidates) == 1:
+                    raise RuntimeError(f"LLM request failed after retries: {exc}") from exc
                 raise RuntimeError(
-                    f"Primary LLM failed ({reason}); Fallback LLM also failed ({fallback_exc})"
-                ) from fallback_exc
+                    f"Primary LLM failed ({failure_reasons[0]}); Fallback LLM also failed ({reason})"
+                ) from exc
+
+        raise RuntimeError("No LLM targets available.")
     finally:
         if owns_client:
             await client.aclose()
