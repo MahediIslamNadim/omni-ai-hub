@@ -28,7 +28,7 @@ if [[ ! -f "$APP_DIR/.env" ]]; then
   chmod 600 "$APP_DIR/.env"
 fi
 
-echo "==> Installing systemd service and daily SQLite backup timer..."
+echo "==> Installing systemd service, daily SQLite backup timer, and 10-min automation timer..."
 sed -e "s|__USER__|$RUN_USER|g" -e "s|__APP_DIR__|$APP_DIR|g" \
   "$APP_DIR/deploy/omni-ai-hub.service" > /etc/systemd/system/omni-ai-hub.service
 
@@ -37,9 +37,15 @@ sed -e "s|__USER__|$RUN_USER|g" -e "s|__APP_DIR__|$APP_DIR|g" \
 
 cp "$APP_DIR/deploy/omni-ai-hub-backup.timer" /etc/systemd/system/omni-ai-hub-backup.timer
 
+sed -e "s|__USER__|$RUN_USER|g" -e "s|__APP_DIR__|$APP_DIR|g" \
+  "$APP_DIR/deploy/omni-ai-hub-followup.service" > /etc/systemd/system/omni-ai-hub-followup.service
+
+cp "$APP_DIR/deploy/omni-ai-hub-followup.timer" /etc/systemd/system/omni-ai-hub-followup.timer
+
 systemctl daemon-reload
 systemctl enable --now omni-ai-hub.service
 systemctl enable --now omni-ai-hub-backup.timer
+systemctl enable --now omni-ai-hub-followup.timer
 
 echo "==> Configuring Nginx for $DOMAIN..."
 sed -e "s|__DOMAIN__|$DOMAIN|g" \
@@ -52,6 +58,7 @@ echo ""
 echo "============================================================"
 echo "OmniAI Hub is running on http://$DOMAIN"
 echo "Daily SQLite backups enabled (03:00 via omni-ai-hub-backup.timer)"
+echo "Autonomous follow-ups & daily digest enabled (every 10m via omni-ai-hub-followup.timer)"
 echo "Next step — enable HTTPS (required by Meta Webhooks):"
 echo "  sudo certbot --nginx -d $DOMAIN"
 echo "Then open https://$DOMAIN in your browser to create your admin account."

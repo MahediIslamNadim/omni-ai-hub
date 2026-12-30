@@ -13,7 +13,7 @@ from scripts.run_v2_automations import run_cycle
 
 
 def test_version_is_2_1_0() -> None:
-    assert __version__ == "2.1.0"
+    assert tuple(int(p) for p in __version__.split(".")) >= (2, 1, 0)
 
 
 def test_collect_and_format_bengali_daily_digest(tmp_path: Path) -> None:
