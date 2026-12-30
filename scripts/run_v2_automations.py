@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Docker-free CLI automation runner for OmniAI Hub v2.1+.
+
+Intended to be invoked periodically by Ubuntu systemd timer (omni-ai-hub-followup.timer)
+or manually from SSH to:
+  1. Sync self-improving Admin adaptive memory from recent chats.
+  2. Dispatch due Warm/Hot autonomous follow-ups (respecting quiet night hours).
+  3. Send the daily evening Bengali Executive Digest to Telegram (once per day).
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+ROOT_DIR = Path(__file__).resolve().parents[1]
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from app import adaptive_memory, config, daily_digest, followup_engine
+from app.database import Database
+
+
+async def run_cycle(
+    db: Database,
+    *,
+    do_sync_memory: bool = True,
+    do_followups: bool = True,
+    do_digest: bool = True,
+    force_digest: bool = False,
+    ignore_quiet_hours: bool = False,
+) -> dict[str, Any]:
+    """Execute one non-blocking automation cycle and return a structured JSON report."""
+    report: dict[str, Any] = {}
+
+    if do_sync_memory:
+        report["adaptive_memory_synced"] = adaptive_memory.sync_adaptive_memory(db)
+
+    if do_followups:
+        report["followups"] = await followup_engine.process_due_followups(
+            db,
+            ignore_quiet_hours=ignore_quiet_hours,
+        )
+
+    if do_digest or force_digest:
+        report["daily_digest"] = await daily_digest.send_daily_digest_if_due(
+            db,
+            force=force_digest,
+        )
+
+    return report
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="OmniAI Hub v2.1 Autonomous Scheduler & Daily Digest Runner")
+    parser.add_argument("--db-path", default=str(config.DB_PATH), help="Path to SQLite database file")
+    parser.add_argument("--all", action="store_true", help="Run memory sync, due follow-ups, and daily digest check")
+    parser.add_argument("--sync-memory", action="store_true", help="Sync self-improving Admin adaptive memory")
+    parser.add_argument("--followups", action="store_true", help="Dispatch due autonomous follow-ups")
+    parser.add_argument("--digest", action="store_true", help="Send daily executive digest if due")
+    parser.add_argument("--force-digest", action="store_true", help="Force-send daily digest immediately")
+    parser.add_argument("--ignore-quiet-hours", action="store_true", help="Bypass 10 PM-8 AM quiet-hours guard")
+    args = parser.parse_args(argv)
+
+    run_all = args.all or not any((args.sync_memory, args.followups, args.digest, args.force_digest))
+    db = Database(args.db_path)
+
+    report = asyncio.run(
+        run_cycle(
+            db,
+            do_sync_memory=run_all or args.sync_memory,
+            do_followups=run_all or args.followups,
+            do_digest=run_all or args.digest,
+            force_digest=args.force_digest,
+            ignore_quiet_hours=args.ignore_quiet_hours,
+        )
+    )
+    print(json.dumps(report, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

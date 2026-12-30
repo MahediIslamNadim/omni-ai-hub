@@ -1,0 +1,11 @@
+[Unit]
+Description=OmniAI Hub Autonomous Follow-Up, Adaptive Memory Sync & Daily Digest
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=__USER__
+WorkingDirectory=__APP_DIR__
+EnvironmentFile=-__APP_DIR__/.env
+ExecStart=__APP_DIR__/venv/bin/python __APP_DIR__/scripts/run_v2_automations.py --all
