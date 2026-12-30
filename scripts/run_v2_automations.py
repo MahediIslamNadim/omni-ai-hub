@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Docker-free CLI automation runner for OmniAI Hub v2.8+.
+"""Docker-free CLI automation runner for OmniAI Hub v2.9+.
 
 Intended to be invoked periodically by Ubuntu systemd timer (omni-ai-hub-followup.timer)
 or manually from SSH to:
@@ -8,9 +8,10 @@ or manually from SSH to:
   3. Dispatch due Warm/Hot autonomous follow-ups (respecting quiet night hours).
   4. Dispatch pre-visit appointment reminders & morning Telegram roster.
   5. Dispatch post-visit care check-ins for recently completed appointments/orders.
-  6. Send the daily evening Bengali Executive Digest to Telegram (once per day).
-  7. Send the weekly Friday Bengali Growth & Conversion Report to Telegram (once per week).
-  8. Run the proactive VPS Ops Watchdog & SQLite passive WAL checkpoint.
+  6. Monitor Human-Takeover SLA wait times & auto-resume stale resolved pauses.
+  7. Send the daily evening Bengali Executive Digest to Telegram (once per day).
+  8. Send the weekly Friday Bengali Growth & Conversion Report to Telegram (once per week).
+  9. Run the proactive VPS Ops Watchdog & SQLite passive WAL checkpoint.
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ from app import (
     ops_watchdog,
     post_visit_care,
     retry_queue,
+    sla_monitor,
     weekly_report,
 )
 from app.database import Database
@@ -48,6 +50,7 @@ async def run_cycle(
     do_followups: bool = True,
     do_appointment_reminders: bool = True,
     do_post_visit_care: bool = True,
+    do_sla_monitor: bool = True,
     do_digest: bool = True,
     do_weekly_report: bool = True,
     do_ops_watchdog: bool = True,
@@ -82,6 +85,9 @@ async def run_cycle(
             ignore_quiet_hours=ignore_quiet_hours,
         )
 
+    if do_sla_monitor:
+        report["sla_monitor"] = await sla_monitor.run_sla_monitor(db)
+
     if do_digest or force_digest:
         report["daily_digest"] = await daily_digest.send_daily_digest_if_due(
             db,
@@ -102,7 +108,7 @@ async def run_cycle(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="OmniAI Hub v2.8 Autonomous Scheduler, Auto-Retry, Appointment/Post-Visit Care, Ops Watchdog & Digest/Weekly Runner"
+        description="OmniAI Hub v2.9 Autonomous Scheduler, SLA Watchdog, Auto-Retry, Care, Ops & Digest/Weekly Runner"
     )
     parser.add_argument("--db-path", default=str(config.DB_PATH), help="Path to SQLite database file")
     parser.add_argument("--all", action="store_true", help="Run all autonomous background jobs")
@@ -111,6 +117,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--followups", action="store_true", help="Dispatch due autonomous follow-ups")
     parser.add_argument("--appointment-reminders", action="store_true", help="Dispatch due pre-visit appointment reminders & morning roster")
     parser.add_argument("--post-visit-care", action="store_true", help="Dispatch post-visit care check-ins for completed leads")
+    parser.add_argument("--sla-monitor", action="store_true", help="Check Human-Takeover SLA wait times & auto-resume stale pauses")
     parser.add_argument("--digest", action="store_true", help="Send daily executive digest if due")
     parser.add_argument("--weekly-report", action="store_true", help="Send weekly executive growth report if due")
     parser.add_argument("--ops-watchdog", action="store_true", help="Run proactive VPS ops watchdog & SQLite WAL maintenance")
@@ -126,6 +133,7 @@ def main(argv: list[str] | None = None) -> int:
             args.followups,
             args.appointment_reminders,
             args.post_visit_care,
+            args.sla_monitor,
             args.digest,
             args.weekly_report,
             args.ops_watchdog,
@@ -143,6 +151,7 @@ def main(argv: list[str] | None = None) -> int:
             do_followups=run_all or args.followups,
             do_appointment_reminders=run_all or args.appointment_reminders,
             do_post_visit_care=run_all or args.post_visit_care,
+            do_sla_monitor=run_all or args.sla_monitor,
             do_digest=run_all or args.digest,
             do_weekly_report=run_all or args.weekly_report,
             do_ops_watchdog=run_all or args.ops_watchdog,
