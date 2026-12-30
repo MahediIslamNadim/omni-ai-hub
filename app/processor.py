@@ -6,7 +6,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from app import business_hours, contact_profile, context_memory, etiquette, handoff, lead_extractor, llm_client, message_formatter, meta_client, telegram_client
+from app import adaptive_memory, business_hours, contact_profile, context_memory, etiquette, handoff, lead_extractor, llm_client, message_formatter, meta_client, telegram_client
 from app.database import Database
 
 if TYPE_CHECKING:
@@ -618,12 +618,18 @@ async def dispatch_ai_reply(
 
         if settings.get("context_memory_enabled", "true") != "false":
             contact_leads = db.list_leads(limit=50)
+            adaptive_sec = adaptive_memory.build_adaptive_memory_section(
+                db,
+                contact_id=contact["id"],
+                current_user_message=item.text,
+            )
             mem_ctx = context_memory.build_contact_memory_context(
                 contact=contact,
                 all_messages=prior_history,
                 current_user_message=item.text,
                 leads=contact_leads,
                 verbatim_limit=history_limit,
+                adaptive_section=adaptive_sec,
             )
             base_prompt = f"{base_prompt}\n\n{mem_ctx.memory_block}".strip()
             selected_history = mem_ctx.recent_history
