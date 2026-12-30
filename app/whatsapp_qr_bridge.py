@@ -13,6 +13,8 @@ from typing import Any
 
 import httpx
 
+from app import contact_profile
+
 DEFAULT_QR_BRIDGE_URL = "http://127.0.0.1:3010"
 
 
@@ -68,7 +70,8 @@ def parse_qr_webhook_payload(payload: dict[str, Any]) -> QRInboundEvent | None:
     if not text and media_type:
         text = f"[{media_type.upper()} received]"
 
-    contact_name = str(payload.get("push_name") or payload.get("contact_name") or contact_id).strip()[:120]
+    raw_name = str(payload.get("push_name") or payload.get("contact_name") or "").strip()
+    contact_name = contact_profile.resolve_whatsapp_display_name(raw_name, contact_id)
     message_id = str(payload.get("message_id") or "").strip()[:128]
     from_me = bool(payload.get("from_me", False))
 
