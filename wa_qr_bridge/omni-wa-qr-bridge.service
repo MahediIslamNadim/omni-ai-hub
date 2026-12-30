@@ -1,0 +1,16 @@
+[Unit]
+Description=OmniAI Hub WhatsApp QR-Code Bridge (Baileys)
+After=network.target omni-ai-hub.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/omni-ai-hub/wa_qr_bridge
+Environment=WA_BRIDGE_HOST=127.0.0.1
+Environment=WA_BRIDGE_PORT=3010
+Environment=OMNI_WEBHOOK_URL=http://127.0.0.1:8080/api/whatsapp-qr/webhook
+ExecStart=/usr/bin/node /opt/omni-ai-hub/wa_qr_bridge/server.js
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

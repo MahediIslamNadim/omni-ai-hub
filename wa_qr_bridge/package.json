@@ -1,0 +1,15 @@
+{
+  "name": "omni-ai-hub-wa-qr-bridge",
+  "version": "1.0.0",
+  "description": "Docker-free WhatsApp Linked-Device (QR Code) bridge for OmniAI Hub using Baileys",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "^6.7.16",
+    "express": "^4.21.2",
+    "pino": "^9.6.0",
+    "qrcode": "^1.5.4"
+  }
+}
