@@ -1,10 +1,11 @@
-"""Customer Intelligence, Knowledge-Gap Remediation & Self-Learning Control Panel Router (v2.13).
+"""Customer Intelligence, Knowledge-Gap Remediation & Self-Learning Control Panel Router (v2.15).
 
 Exposes REST APIs and a standalone Premium SaaS Web UI (/intelligence) for:
   - Per-contact long-term memory dossiers & Hot/Warm/Cold lead scoring
   - Self-learned Admin Q&A patterns & communication style profile
   - Scheduled autonomous follow-ups
   - Automated Knowledge-Gap listing, on-demand scanning, and 1-click promotion to KB
+  - Safe Segmented Broadcast & Patient Announcement preview/dispatch/history
   - Live Ops & Intelligence KPI summary synced with Light & Midnight Obsidian Dark mode
 """
 
@@ -17,7 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
-from app import adaptive_memory, followup_engine, knowledge_gaps
+from app import adaptive_memory, broadcast_engine, followup_engine, knowledge_gaps
 
 
 class MemoryPatchPayload(BaseModel):
@@ -34,12 +35,24 @@ class KnowledgeGapResolvePayload(BaseModel):
     status: str = Field(default="resolved", max_length=24)
 
 
+class BroadcastPreviewPayload(BaseModel):
+    segment: str = Field(default="all_active", max_length=80)
+    message_template: str = Field(..., min_length=3, max_length=2000)
+    include_paused: bool = False
+    max_recipients: int = Field(default=50, ge=1, le=200)
+
+
+class BroadcastSendPayload(BroadcastPreviewPayload):
+    title: str = Field(..., min_length=2, max_length=120)
+    ignore_quiet_hours: bool = False
+
+
 def create_intelligence_router(
     repo: Any,
     require_auth: Callable[..., Any],
     require_admin: Callable[..., Any],
 ) -> APIRouter:
-    """Create the Intelligence, Knowledge-Gap & Memory Control Panel router."""
+    """Create the Intelligence, Knowledge-Gap, Broadcast & Memory Control Panel router."""
     router = APIRouter(tags=["intelligence-v2"])
 
     @router.get("/api/intelligence/contacts/{contact_id}/dossier")
@@ -246,6 +259,50 @@ def create_intelligence_router(
             "kb_enabled_count": kb_enabled_count,
         }
 
+    @router.post("/api/intelligence/broadcasts/preview")
+    def preview_broadcast(
+        payload: BroadcastPreviewPayload,
+        _admin: dict = Depends(require_admin),
+    ) -> dict[str, Any]:
+        try:
+            return broadcast_engine.preview_broadcast_audience(
+                repo,
+                segment=payload.segment,
+                message_template=payload.message_template,
+                include_paused=payload.include_paused,
+                max_recipients=payload.max_recipients,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @router.post("/api/intelligence/broadcasts")
+    async def send_broadcast(
+        payload: BroadcastSendPayload,
+        request: Request,
+        admin: dict = Depends(require_admin),
+    ) -> dict[str, Any]:
+        realtime = getattr(request.app.state, "realtime", None)
+        try:
+            res = await broadcast_engine.dispatch_broadcast_campaign(
+                repo,
+                title=payload.title,
+                segment=payload.segment,
+                message_template=payload.message_template,
+                created_by=str(admin.get("username") or "admin"),
+                include_paused=payload.include_paused,
+                max_recipients=payload.max_recipients,
+                ignore_quiet_hours=payload.ignore_quiet_hours,
+                realtime=realtime,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return {"ok": True, **res}
+
+    @router.get("/api/intelligence/broadcasts")
+    def get_broadcasts(limit: int = 25, _user: dict = Depends(require_auth)) -> dict[str, Any]:
+        campaigns = broadcast_engine.list_broadcast_campaigns(repo, limit=limit)
+        return {"campaigns": campaigns, "count": len(campaigns)}
+
     @router.get("/intelligence", response_class=HTMLResponse)
     def intelligence_control_page(_user: dict = Depends(require_auth)) -> HTMLResponse:
         settings = repo.get_all_settings(masked=True)
@@ -417,7 +474,7 @@ def create_intelligence_router(
     <div class="brand">
       <span class="brand-dot"></span>
       <h1>OmniAI Hub v2.0 — Intelligence & Knowledge Hub ({biz})</h1>
-      <span class="pill">v2.13</span>
+      <span class="pill">v2.15</span>
     </div>
     <div class="header-actions">
       <button id="theme-toggle-btn" class="btn-ghost" type="button" onclick="toggleTheme()">Theme</button>
