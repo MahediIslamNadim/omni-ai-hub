@@ -1,31 +1,56 @@
 """In-memory sliding-window rate limiting and login brute-force protection.
 
 Pure Python stdlib implementation designed for single-instance Ubuntu VPS
-deployments (venv + systemd + Nginx) with bounded memory usage.
+deployments (venv + systemd + Nginx/Cloudflare) with strict bounded memory,
+validated proxy IP extraction, progressive lockout backoff, and rate-limit telemetry.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import threading
 import time
 from collections import deque
-from typing import Callable
+from typing import Any, Callable
 
 from fastapi import Request
 
 
+def _normalize_ip(raw: str) -> str | None:
+    """Validate and normalize an IPv4/IPv6 string (unwrapping ::ffff: IPv4-mapped addresses)."""
+    candidate = (raw or "").strip()
+    if not candidate:
+        return None
+    if candidate.startswith("[") and "]" in candidate:
+        candidate = candidate[1 : candidate.index("]")]
+    elif candidate.count(":") == 1 and "." in candidate:
+        candidate = candidate.split(":", 1)[0]
+    try:
+        addr = ipaddress.ip_address(candidate)
+    except ValueError:
+        return None
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        return str(addr.ipv4_mapped)
+    return str(addr)
+
+
 def get_client_ip(request: Request) -> str:
     """Resolve real client IP, trusting proxy headers only from loopback proxies (Nginx)."""
-    direct_ip = request.client.host if request.client and request.client.host else "unknown"
+    raw_direct = request.client.host if request.client and request.client.host else ""
+    direct_norm = _normalize_ip(raw_direct)
+    direct_ip = direct_norm or (raw_direct.strip() or "unknown")
+
     if direct_ip in ("127.0.0.1", "::1", "localhost"):
+        for header_name in ("CF-Connecting-IP", "X-Real-IP"):
+            val = _normalize_ip(request.headers.get(header_name, ""))
+            if val:
+                return val
         xff = request.headers.get("X-Forwarded-For", "").strip()
         if xff:
-            first_ip = xff.split(",")[0].strip()
-            if first_ip:
-                return first_ip
-        real_ip = request.headers.get("X-Real-IP", "").strip()
-        if real_ip:
-            return real_ip
+            for part in xff.split(","):
+                val = _normalize_ip(part)
+                if val:
+                    return val
     return direct_ip
 
 
@@ -41,6 +66,8 @@ class SlidingWindowRateLimiter:
         self._max_keys = max(100, int(max_keys))
         self._clock = clock or time.monotonic
         self._buckets: dict[str, deque[float]] = {}
+        self._total_allowed = 0
+        self._total_blocked = 0
         self._lock = threading.Lock()
 
     def check_and_record(
@@ -51,15 +78,29 @@ class SlidingWindowRateLimiter:
         window_seconds: int,
     ) -> tuple[bool, int]:
         """Return (allowed, retry_after_seconds)."""
+        allowed, retry_after, _ = self.check_with_headers(
+            key,
+            max_requests=max_requests,
+            window_seconds=window_seconds,
+        )
+        return allowed, retry_after
+
+    def check_with_headers(
+        self,
+        key: str,
+        *,
+        max_requests: int,
+        window_seconds: int,
+    ) -> tuple[bool, int, dict[str, str]]:
+        """Return (allowed, retry_after_seconds, standard_rate_limit_headers)."""
         if max_requests <= 0 or window_seconds <= 0:
-            return True, 0
+            return True, 0, {}
         now = self._clock()
         cutoff = now - window_seconds
         with self._lock:
             if len(self._buckets) >= self._max_keys and key not in self._buckets:
                 self._prune_all(cutoff)
                 if len(self._buckets) >= self._max_keys:
-                    # Evict oldest inserted key to keep memory strictly bounded.
                     oldest_key = next(iter(self._buckets))
                     del self._buckets[oldest_key]
 
@@ -69,10 +110,35 @@ class SlidingWindowRateLimiter:
 
             if len(bucket) >= max_requests:
                 retry_after = max(1, int(bucket[0] + window_seconds - now) + 1)
-                return False, retry_after
+                self._total_blocked += 1
+                headers = {
+                    "X-RateLimit-Limit": str(max_requests),
+                    "X-RateLimit-Remaining": "0",
+                    "X-RateLimit-Reset": str(retry_after),
+                    "Retry-After": str(retry_after),
+                }
+                return False, retry_after, headers
 
             bucket.append(now)
-            return True, 0
+            self._total_allowed += 1
+            remaining = max(0, max_requests - len(bucket))
+            reset_in = max(1, int(bucket[0] + window_seconds - now) + 1)
+            headers = {
+                "X-RateLimit-Limit": str(max_requests),
+                "X-RateLimit-Remaining": str(remaining),
+                "X-RateLimit-Reset": str(reset_in),
+            }
+            return True, 0, headers
+
+    def stats(self) -> dict[str, int]:
+        """Return a thread-safe snapshot of rate limiter counters."""
+        with self._lock:
+            return {
+                "active_keys": len(self._buckets),
+                "max_keys": self._max_keys,
+                "total_allowed": self._total_allowed,
+                "total_blocked": self._total_blocked,
+            }
 
     def _prune_all(self, cutoff: float) -> None:
         empty_keys: list[str] = []
@@ -91,13 +157,16 @@ class SlidingWindowRateLimiter:
     def reset(self) -> None:
         with self._lock:
             self._buckets.clear()
+            self._total_allowed = 0
+            self._total_blocked = 0
 
 
 class LoginGuard:
-    """Brute-force protection for authentication endpoints.
+    """Brute-force protection for authentication endpoints with progressive lockout backoff.
 
     Tracks failed login attempts per (ip, username) and per IP address,
-    enforcing a temporary cooldown lockout once max_failures is reached.
+    enforcing a temporary cooldown lockout once max_failures is reached and
+    doubling cooldown duration on repeated consecutive lockouts up to max_lockout_seconds.
     """
 
     def __init__(
@@ -106,6 +175,7 @@ class LoginGuard:
         max_failures: int = 5,
         window_seconds: int = 300,
         lockout_seconds: int = 300,
+        max_lockout_seconds: int = 3600,
         ip_max_failures: int | None = None,
         max_keys: int = 10_000,
         clock: Callable[[], float] | None = None,
@@ -113,6 +183,7 @@ class LoginGuard:
         self.max_failures = max(1, int(max_failures))
         self.window_seconds = max(10, int(window_seconds))
         self.lockout_seconds = max(10, int(lockout_seconds))
+        self.max_lockout_seconds = max(self.lockout_seconds, int(max_lockout_seconds))
         self.ip_max_failures = max(
             self.max_failures,
             int(ip_max_failures) if ip_max_failures is not None else self.max_failures * 3,
@@ -121,6 +192,7 @@ class LoginGuard:
         self._clock = clock or time.monotonic
         self._failures: dict[str, deque[float]] = {}
         self._locked_until: dict[str, float] = {}
+        self._lockout_strikes: dict[str, int] = {}
         self._lock = threading.Lock()
 
     @staticmethod
@@ -161,19 +233,26 @@ class LoginGuard:
                     bucket.popleft()
                 bucket.append(now)
                 if len(bucket) >= limit:
-                    until = now + self.lockout_seconds
+                    strikes = self._lockout_strikes.get(key, 0) + 1
+                    self._lockout_strikes[key] = strikes
+                    duration = min(
+                        self.max_lockout_seconds,
+                        self.lockout_seconds * (2 ** (strikes - 1)),
+                    )
+                    until = now + duration
                     self._locked_until[key] = max(self._locked_until.get(key, 0.0), until)
                     bucket.clear()
-                    retry_after = max(retry_after, self.lockout_seconds)
+                    retry_after = max(retry_after, duration)
 
             return (retry_after > 0), retry_after
 
     def record_success(self, ip: str, username: str) -> None:
-        """Clear failure counters for the (ip, username) pair on successful login."""
+        """Clear failure counters, lockout, and strike history for the (ip, username) pair."""
         pair_k = self._pair_key(ip, username)
         with self._lock:
             self._failures.pop(pair_k, None)
             self._locked_until.pop(pair_k, None)
+            self._lockout_strikes.pop(pair_k, None)
 
     def active_lockout_count(self) -> int:
         now = self._clock()
@@ -183,10 +262,25 @@ class LoginGuard:
                 del self._locked_until[k]
             return len(self._locked_until)
 
+    def stats(self) -> dict[str, Any]:
+        """Return a thread-safe snapshot of login guard state."""
+        now = self._clock()
+        with self._lock:
+            expired = [k for k, until in self._locked_until.items() if until <= now]
+            for k in expired:
+                del self._locked_until[k]
+            return {
+                "tracked_failure_keys": len(self._failures),
+                "active_lockouts": len(self._locked_until),
+                "tracked_strikes": len(self._lockout_strikes),
+                "max_keys": self._max_keys,
+            }
+
     def reset(self) -> None:
         with self._lock:
             self._failures.clear()
             self._locked_until.clear()
+            self._lockout_strikes.clear()
 
     def _enforce_bounds(self, cutoff: float, now: float) -> None:
         if len(self._failures) >= self._max_keys:
@@ -200,3 +294,9 @@ class LoginGuard:
             expired = [k for k, until in self._locked_until.items() if until <= now]
             for k in expired:
                 del self._locked_until[k]
+            if len(self._locked_until) >= self._max_keys:
+                oldest = next(iter(self._locked_until))
+                del self._locked_until[oldest]
+        if len(self._lockout_strikes) >= self._max_keys:
+            oldest = next(iter(self._lockout_strikes))
+            del self._lockout_strikes[oldest]
