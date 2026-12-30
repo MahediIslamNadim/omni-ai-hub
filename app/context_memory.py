@@ -15,9 +15,9 @@ from typing import Any
 
 from app import contact_profile
 
-DEFAULT_VERBATIM_WINDOW = 16
+DEFAULT_VERBATIM_WINDOW = 20
 MAX_VERBATIM_WINDOW = 30
-DEEP_HISTORY_FETCH_LIMIT = 60
+DEEP_HISTORY_FETCH_LIMIT = 100
 
 _PHONE_RE = re.compile(r"(?:\+?88)?01[3-9]\d{8}")
 _BENGALI_CHAR_RE = re.compile(r"[\u0980-\u09FF]")
@@ -224,7 +224,7 @@ def _summarize_older_messages(older_messages: list[dict[str, Any]], max_bullets:
         if len(content) < 4:
             continue
         direction = msg.get("direction")
-        role_label = "Customer" if direction == "inbound" else "AI/Staff"
+        role_label = "Customer" if direction == "inbound" else ("Admin/Human" if msg.get("sender_type") == "human" else "AI")
 
         # Skip pure one-word filler in older summary
         if content.lower() in {"ok", "okay", "hm", "hmm", "হুম", "আচ্ছা", "ঠিক আছে", "thanks", "ধন্যবাদ"}:
@@ -303,6 +303,7 @@ def build_contact_memory_context(
     current_user_message: str,
     leads: list[dict[str, Any]] | None = None,
     verbatim_limit: int = DEFAULT_VERBATIM_WINDOW,
+    adaptive_section: str = "",
 ) -> ContactMemoryContext:
     """Build an isolated per-contact memory dossier and select the verbatim recent turn window."""
     safe_limit = max(4, min(MAX_VERBATIM_WINDOW, int(verbatim_limit or DEFAULT_VERBATIM_WINDOW)))
@@ -385,8 +386,12 @@ def build_contact_memory_context(
     for rule in rules:
         lines.append(f"  * {rule}")
 
+    memory_text = "\n".join(lines)
+    if (adaptive_section or "").strip():
+        memory_text = f"{memory_text}\n\n{adaptive_section.strip()}"
+
     return ContactMemoryContext(
-        memory_block="\n".join(lines),
+        memory_block=memory_text,
         recent_history=recent_history,
         older_summary_lines=older_summary_lines,
         extracted_facts=extracted_facts,
