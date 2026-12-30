@@ -1,4 +1,4 @@
-"""Cryptographic helpers: password hashing, signed sessions, secret encryption, Meta HMAC."""
+"""Cryptographic helpers: password hashing, signed sessions, secret encryption, Meta HMAC, and secret redaction."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import base64
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import time
 from typing import Any
@@ -16,10 +17,45 @@ from app.config import SESSION_TTL_SECONDS, get_app_secret
 
 SECRET_MASK = "••••••••"
 
+_COMMON_WEAK_PASSWORDS = {
+    "12345678",
+    "123456789",
+    "1234567890",
+    "password",
+    "password1",
+    "password123",
+    "admin123",
+    "admin1234",
+    "qwerty123",
+    "letmein123",
+    "welcome123",
+    "iloveyou",
+}
+
+_SECRET_REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    # Authorization: Bearer <token>
+    (re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9._\-~+/=]{12,}"), r"\1[REDACTED]"),
+    # Meta Graph / WhatsApp / Page Access Tokens (EAA...)
+    (re.compile(r"\bEAA[A-Za-z0-9]{16,}\b"), "[REDACTED_META_TOKEN]"),
+    # OpenAI / Anthropic / Groq / DeepSeek keys (sk-..., gsk_..., xai-...)
+    (re.compile(r"\b(?:sk|gsk|xai)-[A-Za-z0-9_\-]{16,}\b"), "[REDACTED_API_KEY]"),
+    (re.compile(r"\bgsk_[A-Za-z0-9_\-]{16,}\b"), "[REDACTED_API_KEY]"),
+    # Google / Gemini API keys (AIza...)
+    (re.compile(r"\bAIza[0-9A-Za-z_\-]{20,}\b"), "[REDACTED_GOOGLE_KEY]"),
+    # Telegram Bot Tokens (123456789:AA...)
+    (re.compile(r"\b\d{6,12}:[A-Za-z0-9_\-]{20,}\b"), "[REDACTED_TG_TOKEN]"),
+    # Query-string access_token=... or api_key=...
+    (re.compile(r"(?i)([?&](?:access_token|api_key|client_secret|token)=)[^&\s]+"), r"\1[REDACTED]"),
+)
+
+
+def _fernet_for_secret(secret: str) -> Fernet:
+    raw_key = hashlib.sha256(secret.encode("utf-8")).digest()
+    return Fernet(base64.urlsafe_b64encode(raw_key))
+
 
 def _fernet() -> Fernet:
-    raw_key = hashlib.sha256(get_app_secret().encode("utf-8")).digest()
-    return Fernet(base64.urlsafe_b64encode(raw_key))
+    return _fernet_for_secret(get_app_secret())
 
 
 def encrypt_secret(plaintext: str) -> str:
@@ -37,6 +73,50 @@ def decrypt_secret(ciphertext: str) -> str:
         return _fernet().decrypt(ciphertext.encode("utf-8")).decode("utf-8")
     except (InvalidToken, ValueError):
         return ""
+
+
+def rotate_encrypted_secret(ciphertext: str, *, old_app_secret: str, new_app_secret: str) -> str:
+    """Re-encrypt a stored Fernet secret from old_app_secret to new_app_secret without data loss."""
+    if not ciphertext:
+        return ""
+    if not old_app_secret or not new_app_secret:
+        raise ValueError("Both old_app_secret and new_app_secret are required for key rotation.")
+    plaintext = _fernet_for_secret(old_app_secret).decrypt(ciphertext.encode("utf-8"))
+    return _fernet_for_secret(new_app_secret).encrypt(plaintext).decode("utf-8")
+
+
+def secret_fingerprint(value: str) -> str:
+    """Return a non-reversible 8-hex-char fingerprint for safe audit logging (never exposes secret)."""
+    clean = (value or "").strip()
+    if not clean:
+        return ""
+    return hashlib.sha256(clean.encode("utf-8")).hexdigest()[:8]
+
+
+def redact_secrets(text: str) -> str:
+    """Redact API keys, Meta tokens, Telegram tokens, and Bearer headers from logs or error text."""
+    if not text:
+        return ""
+    out = str(text)
+    for pattern, replacement in _SECRET_REDACTION_PATTERNS:
+        out = pattern.sub(replacement, out)
+    return out
+
+
+def validate_password_strength(password: str) -> tuple[bool, str]:
+    """Validate password length, diversity, and block common weak passwords."""
+    pw = password or ""
+    if len(pw) < 8:
+        return False, "Password must be at least 8 characters long."
+    if len(pw) > 128:
+        return False, "Password must not exceed 128 characters."
+    if pw.strip().lower() in _COMMON_WEAK_PASSWORDS:
+        return False, "This password is too common. Please choose a stronger password."
+    has_letter = any(ch.isalpha() for ch in pw)
+    has_digit = any(ch.isdigit() for ch in pw)
+    if not (has_letter and has_digit):
+        return False, "Password must contain at least one letter and one number."
+    return True, "ok"
 
 
 def hash_password(password: str) -> str:
@@ -111,13 +191,27 @@ def verify_session_token(token: str) -> dict[str, Any] | None:
         return None
 
 
-def verify_meta_signature(raw_body: bytes, signature_header: str | None, app_secret: str) -> bool:
-    """Validate Meta X-Hub-Signature-256 header against raw request body."""
-    if not app_secret:
-        # Only skip verification if admin has not configured an App Secret yet.
-        return True
-    if not signature_header or not signature_header.startswith("sha256="):
+def verify_meta_signature(
+    raw_body: bytes,
+    signature_header: str | None,
+    app_secret: str,
+    *,
+    require_secret: bool = False,
+) -> bool:
+    """Validate Meta X-Hub-Signature-256 header against raw request body in constant time."""
+    clean_secret = (app_secret or "").strip()
+    if not clean_secret:
+        return not require_secret
+    if not signature_header:
         return False
-    provided = signature_header.split("=", 1)[1].strip()
-    computed = hmac.new(app_secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(computed, provided)
+    header = signature_header.strip()
+    if "=" not in header:
+        return False
+    algo, provided = header.split("=", 1)
+    if algo.strip().lower() != "sha256":
+        return False
+    provided_hex = provided.strip().lower()
+    if len(provided_hex) != 64:
+        return False
+    computed = hmac.new(clean_secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(computed, provided_hex)
