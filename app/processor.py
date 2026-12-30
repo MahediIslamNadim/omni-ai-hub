@@ -6,7 +6,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from app import adaptive_memory, business_hours, contact_profile, context_memory, etiquette, followup_engine, handoff, lead_extractor, llm_client, media_replies, message_formatter, meta_client, reply_guardrail, telegram_client
+from app import abuse_guard, adaptive_memory, business_hours, contact_profile, context_memory, etiquette, followup_engine, handoff, lead_extractor, llm_client, media_replies, message_formatter, meta_client, reply_guardrail, telegram_client
 from app.database import Database
 
 if TYPE_CHECKING:
@@ -605,6 +605,52 @@ async def dispatch_ai_reply(
     if await _maybe_trigger_auto_handoff(db, contact, item, settings, realtime=realtime):
         return
 
+    # v2.2.0: Per-contact anti-spam flood circuit breaker & bot-to-bot loop guard
+    abuse_res = abuse_guard.evaluate_inbound_guard(
+        db,
+        contact_id=contact["id"],
+        user_text=item.text,
+        settings=settings,
+    )
+    if not abuse_res.allowed:
+        db.add_webhook_log(
+            item.platform,
+            f"abuse_{abuse_res.category or 'throttled'}",
+            200,
+            f"Skipped AI reply for {contact['display_name']}: {abuse_res.reason}",
+        )
+        cooldown_text = (settings.get("abuse_cooldown_message") or "").strip()
+        if abuse_res.notify_cooldown and cooldown_text:
+            try:
+                if item.platform == "whatsapp":
+                    c_ids = await meta_client.send_whatsapp_text(
+                        phone_number_id=settings.get("whatsapp_phone_number_id", ""),
+                        access_token=settings.get("whatsapp_access_token", ""),
+                        provider=settings.get("whatsapp_provider", "cloud_api"),
+                        qr_bridge_url=settings.get("whatsapp_qr_bridge_url", ""),
+                        qr_bridge_secret=settings.get("whatsapp_qr_bridge_secret", ""),
+                        recipient_phone=item.sender_id,
+                        text=cooldown_text,
+                    )
+                else:
+                    c_ids = await meta_client.send_messenger_text(
+                        page_access_token=settings.get("messenger_page_token", ""),
+                        recipient_psid=item.sender_id,
+                        text=cooldown_text,
+                    )
+                db.record_message(
+                    contact_id=contact["id"],
+                    platform=item.platform,
+                    direction="outbound",
+                    sender_type="ai",
+                    external_msg_id=c_ids[0] if c_ids else None,
+                    content=cooldown_text,
+                    status="sent",
+                )
+            except Exception:
+                pass
+        return
+
     media_items = await _download_inbound_media(db, item, settings)
     if not item.text.strip() and not media_items:
         # Media-only message where multimodal is disabled or download failed
@@ -750,6 +796,16 @@ async def dispatch_ai_reply(
             return
 
     reply_text = message_formatter.format_for_platform(reply_text, item.platform)
+    if settings.get("abuse_guard_enabled", "true") != "false" and abuse_guard.is_duplicate_recent_ai_reply(
+        db, contact_id=contact["id"], candidate_reply=reply_text
+    ):
+        db.add_webhook_log(
+            item.platform,
+            "duplicate_reply_suppressed",
+            200,
+            f"Suppressed identical back-to-back AI reply to {contact['display_name']}",
+        )
+        return
     reply_chunks = message_formatter.split_message_chunks(reply_text, item.platform) or [reply_text]
 
     try:
