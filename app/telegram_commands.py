@@ -1,8 +1,8 @@
-"""Two-Way Telegram Remote Admin Command Center (v2.10.0).
+"""Two-Way Telegram Remote Admin Command Center & Quick FAQ Teaching (v2.14.0).
 
-Allows the clinic/business owner to inspect live status and control OmniAI Hub
-directly from Telegram without logging into the web dashboard or exposing an
-extra public webhook endpoint.
+Allows the clinic/business owner to inspect live status, control OmniAI Hub, and
+teach new Knowledge Base answers directly from Telegram without logging into the
+web dashboard or exposing an extra public webhook endpoint.
 
 Security & Reliability:
   - Uses outbound `getUpdates` polling with persisted `last_update_id` in SQLite
@@ -13,29 +13,37 @@ Security & Reliability:
   - Zero hardcoded secrets; bot tokens are sanitized from all error messages.
 
 Supported Commands:
-  /help, /start          — Command cheat sheet
-  /status                — Live AI, paused chats, today's traffic & leads summary
-  /paused                — List contacts with AI currently paused (with IDs)
-  /leads                 — Show recent captured leads & appointments
-  /resume <contact_id>   — Resume AI auto-reply for a specific contact
-  /pause <contact_id>    — Pause AI auto-reply for a specific contact
-  /ai_on | /ai_off       — Global AI master switch
-  /digest                — Trigger today's Bengali Executive Digest immediately
+  /help, /start             — Command cheat sheet
+  /status                   — Live AI, paused chats, open knowledge gaps, today's traffic & leads
+  /paused                   — List contacts with AI currently paused (with IDs)
+  /leads                    — Show recent captured leads & appointments
+  /gaps                     — List open unanswered Knowledge Gaps (with IDs)
+  /teach <id> <answer>      — Resolve a Knowledge Gap and publish the verified answer to KB
+  /dismiss <id>             — Dismiss an irrelevant Knowledge Gap
+  /kb <title> | <answer>    — Add a brand-new verified FAQ directly into Knowledge Base
+  /resume <contact_id>      — Resume AI auto-reply for a specific contact
+  /pause <contact_id>       — Pause AI auto-reply for a specific contact
+  /ai_on | /ai_off          — Global AI master switch
+  /digest                   — Trigger today's Bengali Executive Digest immediately
 """
 
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime, timezone
 from typing import Any
 
 import httpx
 
-from app import daily_digest, database as _db_mod, telegram_client
+from app import daily_digest, database as _db_mod, knowledge_gaps, telegram_client
 
 _db_mod.DEFAULT_SETTINGS.setdefault("telegram_commands_enabled", "true")
 
 logger = logging.getLogger("omni_ai_hub.telegram_commands")
+
+_TEACH_CMD_RE = re.compile(r"^/teach(?:@\S+)?\s+(\d+)\s+(.+)$", re.DOTALL | re.IGNORECASE)
+_KB_CMD_RE = re.compile(r"^/kb(?:@\S+)?\s+(.+)$", re.DOTALL | re.IGNORECASE)
 
 
 def _utc_iso() -> str:
@@ -146,6 +154,10 @@ def _format_help(business_name: str) -> str:
         "/status — লাইভ সিস্টেম ও আজকের রিপোর্ট\n"
         "/paused — AI পজ থাকা কাস্টমারদের তালিকা (ID সহ)\n"
         "/leads — সাম্প্রতিক ১০টি লিড ও অ্যাপয়েন্টমেন্ট\n"
+        "/gaps — উত্তরহীন ওপেন Knowledge Gaps তালিকা\n"
+        "/teach <id> <উত্তর> — গ্যাপের উত্তর সরাসরি Knowledge Base-এ যোগ করুন\n"
+        "/dismiss <id> — অপ্রয়োজনীয় Knowledge Gap বাদ দিন\n"
+        "/kb <শিরোনাম> | <উত্তর> — নতুন FAQ সরাসরি Knowledge Base-এ যোগ করুন\n"
         "/resume <id> — নির্দিষ্ট কাস্টমারের AI পুনরায় চালু করুন\n"
         "/pause <id> — নির্দিষ্ট কাস্টমারের AI পজ করুন\n"
         "/ai_on — গ্লোবাল AI চালু করুন\n"
@@ -157,9 +169,13 @@ def _format_help(business_name: str) -> str:
 def _format_status(db: Any, settings: dict[str, Any]) -> str:
     today_prefix = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     ai_on = settings.get("ai_master_enabled", "true") != "false"
+    knowledge_gaps.ensure_tables(db)
     with db.connect() as conn:
         paused_cnt = int(
             conn.execute("SELECT COUNT(*) FROM contacts WHERE ai_paused = 1").fetchone()[0]
+        )
+        open_gaps_cnt = int(
+            conn.execute("SELECT COUNT(*) FROM knowledge_gaps WHERE status = 'open'").fetchone()[0]
         )
         inbound_today = int(
             conn.execute(
@@ -194,7 +210,7 @@ def _format_status(db: Any, settings: dict[str, Any]) -> str:
     return (
         f"📊 [LIVE STATUS] {settings.get('business_name') or 'OmniAI Hub'}\n"
         f"Global AI: {'✅ ON' if ai_on else '⛔ OFF'}\n"
-        f"AI Paused Chats: {paused_cnt}\n"
+        f"AI Paused Chats: {paused_cnt} | ওপেন Knowledge Gaps: {open_gaps_cnt}\n"
         f"আজকের ইনবাউন্ড: {inbound_today} | AI রিপ্লাই: {ai_today} | অ্যাডমিন: {human_today}\n"
         f"আজকের নতুন লিড/বুকিং: {leads_today}\n"
         f"ব্যর্থ আউটবাউন্ড (আজ): {failed_today}"
@@ -236,6 +252,19 @@ def _format_leads(db: Any) -> str:
     return "\n".join(lines)
 
 
+def _format_gaps(db: Any) -> str:
+    gaps = knowledge_gaps.list_open_knowledge_gaps(db, min_occurrences=1, limit=10)
+    if not gaps:
+        return "✅ এই মুহূর্তে কোনো ওপেন Knowledge Gap নেই।"
+    lines = [f"🧠 ওপেন Knowledge Gaps ({len(gaps)}টি):"]
+    for g in gaps:
+        q = (g.get("sample_question") or "-")[:90]
+        lines.append(f"• #{g['id']} ({g['occurrences']} বার) \"{q}\"")
+    lines.append("\nউত্তর শেখাতে লিখুন: /teach <id> <উত্তর>")
+    lines.append("বাদ দিতে লিখুন: /dismiss <id>")
+    return "\n".join(lines)
+
+
 async def handle_admin_command(
     db: Any,
     text: str,
@@ -260,6 +289,96 @@ async def handle_admin_command(
 
     if cmd == "/leads":
         return "leads", _format_leads(db)
+
+    if cmd == "/gaps":
+        return "gaps", _format_gaps(db)
+
+    if cmd == "/teach":
+        match = _TEACH_CMD_RE.match((text or "").strip())
+        if not match or len(match.group(2).strip()) < 3:
+            return (
+                "teach_invalid",
+                "⚠️ সঠিক ফরম্যাট: /teach <gap_id> <ভেরিফায়েড উত্তর> (আইডি দেখতে /gaps লিখুন)",
+            )
+        gap_id = int(match.group(1))
+        answer = match.group(2).strip()
+        result = knowledge_gaps.resolve_knowledge_gap(
+            db,
+            gap_id,
+            add_to_kb=True,
+            answer=answer,
+            category="Telegram-Taught",
+            status="resolved",
+        )
+        if result is None:
+            return "teach_not_found", f"❌ Knowledge Gap #{gap_id} খুঁজে পাওয়া যায়নি।"
+        kb_entry = result.get("kb_entry") or {}
+        kb_title = kb_entry.get("title") or result["gap"]["sample_question"][:80]
+        db.add_webhook_log(
+            "telegram",
+            "telegram_cmd_teach",
+            200,
+            f"Admin promoted knowledge gap #{gap_id} into KB #{kb_entry.get('id')} via Telegram",
+        )
+        return (
+            "teach",
+            f"✅ Gap #{gap_id} সমাধান করে Knowledge Base-এ যোগ করা হয়েছে!\nশিরোনাম: {kb_title}",
+        )
+
+    if cmd == "/dismiss":
+        if not args or not args[0].isdigit():
+            return "dismiss_invalid", "⚠️ সঠিক ফরম্যাট: /dismiss <gap_id> (আইডি দেখতে /gaps লিখুন)"
+        gap_id = int(args[0])
+        result = knowledge_gaps.resolve_knowledge_gap(
+            db,
+            gap_id,
+            add_to_kb=False,
+            status="dismissed",
+        )
+        if result is None:
+            return "dismiss_not_found", f"❌ Knowledge Gap #{gap_id} খুঁজে পাওয়া যায়নি।"
+        db.add_webhook_log(
+            "telegram",
+            "telegram_cmd_dismiss",
+            200,
+            f"Admin dismissed knowledge gap #{gap_id} via Telegram",
+        )
+        return "dismiss", f"🗑️ Knowledge Gap #{gap_id} বাদ (dismissed) করা হয়েছে।"
+
+    if cmd == "/kb":
+        match = _KB_CMD_RE.match((text or "").strip())
+        body = match.group(1).strip() if match else ""
+        if "|" not in body:
+            return (
+                "kb_invalid",
+                "⚠️ সঠিক ফরম্যাট: /kb <শিরোনাম> | <উত্তর>\nউদাহরণ: /kb শুক্রবার সময়সূচী | বিকাল ৩টা থেকে রাত ৮টা খোলা",
+            )
+        raw_title, raw_answer = body.split("|", 1)
+        title = raw_title.strip()[:120]
+        answer = raw_answer.strip()
+        if len(title) < 2 or len(answer) < 3:
+            return (
+                "kb_invalid",
+                "⚠️ শিরোনাম ও উত্তর উভয়ই লিখুন: /kb <শিরোনাম> | <উত্তর>",
+            )
+        keywords = ", ".join(knowledge_gaps.extract_keywords(f"{title} {answer}", max_tokens=6))
+        entry = db.create_kb(
+            title=title,
+            category="Telegram-QuickKB",
+            keywords=keywords,
+            content=answer,
+            enabled=True,
+        )
+        db.add_webhook_log(
+            "telegram",
+            "telegram_cmd_kb",
+            200,
+            f"Admin added KB entry #{entry['id']} ('{title[:60]}') via Telegram",
+        )
+        return (
+            "kb_added",
+            f"📚 নতুন Knowledge Base এন্ট্রি #{entry['id']} যোগ হয়েছে!\nশিরোনাম: {entry['title']}",
+        )
 
     if cmd in ("/resume", "/pause"):
         if not args or not args[0].isdigit():
