@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""Docker-free CLI automation runner for OmniAI Hub v2.9+.
+"""Docker-free CLI automation runner for OmniAI Hub v2.10+.
 
 Intended to be invoked periodically by Ubuntu systemd timer (omni-ai-hub-followup.timer)
 or manually from SSH to:
-  1. Sync self-improving Admin adaptive memory from recent chats.
-  2. Auto-retry recent failed outbound AI messages with exponential backoff.
-  3. Dispatch due Warm/Hot autonomous follow-ups (respecting quiet night hours).
-  4. Dispatch pre-visit appointment reminders & morning Telegram roster.
-  5. Dispatch post-visit care check-ins for recently completed appointments/orders.
-  6. Monitor Human-Takeover SLA wait times & auto-resume stale resolved pauses.
-  7. Send the daily evening Bengali Executive Digest to Telegram (once per day).
-  8. Send the weekly Friday Bengali Growth & Conversion Report to Telegram (once per week).
-  9. Run the proactive VPS Ops Watchdog & SQLite passive WAL checkpoint.
+  1. Poll & execute authorized two-way Telegram Admin remote commands.
+  2. Sync self-improving Admin adaptive memory from recent chats.
+  3. Auto-retry recent failed outbound AI messages with exponential backoff.
+  4. Dispatch due Warm/Hot autonomous follow-ups (respecting quiet night hours).
+  5. Dispatch pre-visit appointment reminders & morning Telegram roster.
+  6. Dispatch post-visit care check-ins for recently completed appointments/orders.
+  7. Monitor Human-Takeover SLA wait times & auto-resume stale resolved pauses.
+  8. Send the daily evening Bengali Executive Digest to Telegram (once per day).
+  9. Send the weekly Friday Bengali Growth & Conversion Report to Telegram (once per week).
+ 10. Run the proactive VPS Ops Watchdog & SQLite passive WAL checkpoint.
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ from app import (
     post_visit_care,
     retry_queue,
     sla_monitor,
+    telegram_commands,
     weekly_report,
 )
 from app.database import Database
@@ -45,6 +47,7 @@ from app.database import Database
 async def run_cycle(
     db: Database,
     *,
+    do_telegram_commands: bool = True,
     do_sync_memory: bool = True,
     do_retry_failed: bool = True,
     do_followups: bool = True,
@@ -60,6 +63,9 @@ async def run_cycle(
 ) -> dict[str, Any]:
     """Execute one non-blocking automation cycle and return a structured JSON report."""
     report: dict[str, Any] = {}
+
+    if do_telegram_commands:
+        report["telegram_commands"] = await telegram_commands.process_telegram_commands(db)
 
     if do_sync_memory:
         report["adaptive_memory_synced"] = adaptive_memory.sync_adaptive_memory(db)
@@ -108,10 +114,11 @@ async def run_cycle(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="OmniAI Hub v2.9 Autonomous Scheduler, SLA Watchdog, Auto-Retry, Care, Ops & Digest/Weekly Runner"
+        description="OmniAI Hub v2.10 Autonomous Scheduler, Telegram Commands, SLA Watchdog, Care, Ops & Digest/Weekly Runner"
     )
     parser.add_argument("--db-path", default=str(config.DB_PATH), help="Path to SQLite database file")
     parser.add_argument("--all", action="store_true", help="Run all autonomous background jobs")
+    parser.add_argument("--telegram-commands", action="store_true", help="Poll and execute authorized Telegram Admin commands")
     parser.add_argument("--sync-memory", action="store_true", help="Sync self-improving Admin adaptive memory")
     parser.add_argument("--retry-failed", action="store_true", help="Auto-retry recent failed outbound AI messages")
     parser.add_argument("--followups", action="store_true", help="Dispatch due autonomous follow-ups")
@@ -128,6 +135,7 @@ def main(argv: list[str] | None = None) -> int:
 
     run_all = args.all or not any(
         (
+            args.telegram_commands,
             args.sync_memory,
             args.retry_failed,
             args.followups,
@@ -146,6 +154,7 @@ def main(argv: list[str] | None = None) -> int:
     report = asyncio.run(
         run_cycle(
             db,
+            do_telegram_commands=run_all or args.telegram_commands,
             do_sync_memory=run_all or args.sync_memory,
             do_retry_failed=run_all or args.retry_failed,
             do_followups=run_all or args.followups,
