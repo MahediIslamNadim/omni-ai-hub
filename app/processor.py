@@ -6,7 +6,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from app import adaptive_memory, business_hours, contact_profile, context_memory, etiquette, handoff, lead_extractor, llm_client, message_formatter, meta_client, telegram_client
+from app import adaptive_memory, business_hours, contact_profile, context_memory, etiquette, followup_engine, handoff, lead_extractor, llm_client, media_replies, message_formatter, meta_client, reply_guardrail, telegram_client
 from app.database import Database
 
 if TYPE_CHECKING:
@@ -22,6 +22,7 @@ class MediaAttachment:
     media_id: str = ""
     url: str = ""
     mime_type: str = ""
+    inline_bytes: bytes | None = None
 
 
 @dataclass
@@ -200,6 +201,10 @@ def ingest_inbound_message_with_record(db: Database, item: InboundMessage) -> tu
         content=_format_stored_content(item),
         status="received",
     )
+    try:
+        followup_engine.cancel_pending_followups(db, contact["id"], reason="customer_replied")
+    except Exception:
+        pass
     return contact, msg
 
 
@@ -244,7 +249,12 @@ async def _download_inbound_media(
         wa_fallback = {"image": "image/jpeg", "audio": "audio/ogg", "video": "video/mp4"}.get(att.kind, "application/octet-stream")
         fb_fallback = {"image": "image/jpeg", "audio": "audio/mp4", "video": "video/mp4"}.get(att.kind, "application/octet-stream")
         try:
-            if item.platform == "whatsapp" and att.media_id:
+            if att.inline_bytes:
+                if len(att.inline_bytes) > att_limit:
+                    continue
+                data = att.inline_bytes
+                mime = att.mime_type or wa_fallback
+            elif item.platform == "whatsapp" and att.media_id:
                 data, mime = await meta_client.download_whatsapp_media(
                     media_id=att.media_id,
                     access_token=settings.get("whatsapp_access_token", ""),
@@ -650,6 +660,37 @@ async def dispatch_ai_reply(
         reply_text = message_formatter.format_for_platform(llm_res.reply_text, item.platform)
         if etiquette.contains_salam(item.text):
             reply_text = etiquette.ensure_salam_prefix(item.text, reply_text)
+
+        # v2.0 Pillar 1: AI Reply Guardrail (price consistency, verified location, leak & medical safety)
+        ltm_snapshot = adaptive_memory.get_contact_long_term_memory(db, contact["id"])
+        guard = reply_guardrail.verify_and_sanitize_reply(
+            reply_text=reply_text,
+            contact_long_term_memory=ltm_snapshot,
+            kb_entries=kb_entries,
+            system_prompt=settings.get("system_prompt") or "",
+        )
+        reply_text = guard.safe_text
+        if guard.modified:
+            db.add_webhook_log(
+                item.platform,
+                "guardrail_applied",
+                200,
+                f"Guardrail adjusted reply for {contact['display_name']}: {', '.join(guard.flags)}",
+            )
+
+        # v2.0 Pillar 3: Verified Rich Media & Location Auto-Reply enrichment
+        reply_text, media_intents = media_replies.apply_rich_media_to_reply(
+            user_message=item.text,
+            reply_text=reply_text,
+            settings=settings,
+        )
+        if media_intents:
+            db.add_webhook_log(
+                item.platform,
+                "rich_media_enriched",
+                200,
+                f"Attached verified {', '.join(media_intents)} for {contact['display_name']}",
+            )
         tokens_used = llm_res.tokens_used
         latency_ms = llm_res.latency_ms
         provider_used = llm_res.provider_used
@@ -759,6 +800,19 @@ async def dispatch_ai_reply(
             200,
             f"Replied to {contact['display_name']} ({latency_ms}ms, {tokens_used} tok{merge_tag}{media_tag}{route_tag}{model_tag}{fallback_tag})",
         )
+        # v2.0 Pillar 2: Autonomous Smart Follow-Up Scheduling for Warm/Hot leads
+        try:
+            all_msgs_now = db.get_contact_messages(contact["id"], limit=40)
+            leads_now = db.list_leads(limit=50)
+            followup_engine.schedule_followup_if_eligible(
+                db,
+                contact=contact,
+                messages=all_msgs_now,
+                leads=leads_now,
+                settings=settings,
+            )
+        except Exception as fup_exc:
+            logger.debug("Follow-up scheduling skipped: %s", fup_exc)
     except Exception as exc:
         logger.exception("Meta delivery failure for contact %s: %s", contact["id"], exc)
         failed_msg = db.record_message(
