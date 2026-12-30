@@ -11,7 +11,7 @@ from app.database import Database
 
 
 def test_version_is_2_2_0() -> None:
-    assert __version__ == "2.2.0"
+    assert tuple(int(p) for p in __version__.split(".")) >= (2, 2, 0)
 
 
 def test_bot_loop_detection_english_and_bengali() -> None:

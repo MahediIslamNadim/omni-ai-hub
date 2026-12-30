@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Docker-free CLI automation runner for OmniAI Hub v2.1+.
+"""Docker-free CLI automation runner for OmniAI Hub v2.3+.
 
 Intended to be invoked periodically by Ubuntu systemd timer (omni-ai-hub-followup.timer)
 or manually from SSH to:
   1. Sync self-improving Admin adaptive memory from recent chats.
-  2. Dispatch due Warm/Hot autonomous follow-ups (respecting quiet night hours).
-  3. Send the daily evening Bengali Executive Digest to Telegram (once per day).
+  2. Auto-retry recent failed outbound AI messages with exponential backoff.
+  3. Dispatch due Warm/Hot autonomous follow-ups (respecting quiet night hours).
+  4. Send the daily evening Bengali Executive Digest to Telegram (once per day).
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from app import adaptive_memory, config, daily_digest, followup_engine
+from app import adaptive_memory, config, daily_digest, followup_engine, retry_queue
 from app.database import Database
 
 
@@ -29,6 +30,7 @@ async def run_cycle(
     db: Database,
     *,
     do_sync_memory: bool = True,
+    do_retry_failed: bool = True,
     do_followups: bool = True,
     do_digest: bool = True,
     force_digest: bool = False,
@@ -39,6 +41,9 @@ async def run_cycle(
 
     if do_sync_memory:
         report["adaptive_memory_synced"] = adaptive_memory.sync_adaptive_memory(db)
+
+    if do_retry_failed:
+        report["failed_retries"] = await retry_queue.process_failed_outbound_retries(db)
 
     if do_followups:
         report["followups"] = await followup_engine.process_due_followups(
@@ -56,23 +61,25 @@ async def run_cycle(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="OmniAI Hub v2.1 Autonomous Scheduler & Daily Digest Runner")
+    parser = argparse.ArgumentParser(description="OmniAI Hub v2.3 Autonomous Scheduler, Auto-Retry & Daily Digest Runner")
     parser.add_argument("--db-path", default=str(config.DB_PATH), help="Path to SQLite database file")
-    parser.add_argument("--all", action="store_true", help="Run memory sync, due follow-ups, and daily digest check")
+    parser.add_argument("--all", action="store_true", help="Run memory sync, failed-message retries, due follow-ups, and daily digest")
     parser.add_argument("--sync-memory", action="store_true", help="Sync self-improving Admin adaptive memory")
+    parser.add_argument("--retry-failed", action="store_true", help="Auto-retry recent failed outbound AI messages")
     parser.add_argument("--followups", action="store_true", help="Dispatch due autonomous follow-ups")
     parser.add_argument("--digest", action="store_true", help="Send daily executive digest if due")
     parser.add_argument("--force-digest", action="store_true", help="Force-send daily digest immediately")
     parser.add_argument("--ignore-quiet-hours", action="store_true", help="Bypass 10 PM-8 AM quiet-hours guard")
     args = parser.parse_args(argv)
 
-    run_all = args.all or not any((args.sync_memory, args.followups, args.digest, args.force_digest))
+    run_all = args.all or not any((args.sync_memory, args.retry_failed, args.followups, args.digest, args.force_digest))
     db = Database(args.db_path)
 
     report = asyncio.run(
         run_cycle(
             db,
             do_sync_memory=run_all or args.sync_memory,
+            do_retry_failed=run_all or args.retry_failed,
             do_followups=run_all or args.followups,
             do_digest=run_all or args.digest,
             force_digest=args.force_digest,
