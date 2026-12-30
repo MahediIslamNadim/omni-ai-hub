@@ -16,6 +16,7 @@ const QRCode = require("qrcode");
 const {
   default: makeWASocket,
   DisconnectReason,
+  downloadMediaMessage,
   fetchLatestBaileysVersion,
   useMultiFileAuthState,
 } = require("@whiskeysockets/baileys");
@@ -167,15 +168,27 @@ async function startSocket() {
       };
       console.log(`[wa-qr-bridge] Connected to WhatsApp (${phone})`);
     } else if (connection === "close") {
+      const wasConnected = Boolean(state.connected);
+      const prevPhone = state.phone || "";
       const code = lastDisconnect?.error?.output?.statusCode;
       const loggedOut = code === DisconnectReason.loggedOut;
+      const nextStatus = loggedOut ? "logged_out" : "reconnecting";
       state = {
         connected: false,
-        status: loggedOut ? "logged_out" : "reconnecting",
+        status: nextStatus,
         phone: "",
         qr_data_url: "",
         updated_at: new Date().toISOString(),
       };
+      if (wasConnected || loggedOut) {
+        forwardToOmniHub({
+          event: "connection_status",
+          connected: false,
+          status: nextStatus,
+          phone: prevPhone,
+          reason: String(lastDisconnect?.error?.message || `disconnect_code_${code || "unknown"}`),
+        }).catch(() => {});
+      }
       if (loggedOut) {
         fs.rmSync(AUTH_DIR, { recursive: true, force: true });
       }
@@ -202,13 +215,34 @@ async function startSocket() {
       const { text, media_type } = extractTextAndMedia(msg);
       if (!text && !media_type) continue;
 
+      let media_base64 = "";
+      let media_mime = "";
+      const isFromMe = Boolean(msg.key?.fromMe);
+      if (!isFromMe && (media_type === "image" || media_type === "audio")) {
+        try {
+          const buf = await downloadMediaMessage(msg, "buffer", {});
+          if (buf && buf.length > 0 && buf.length <= 6 * 1024 * 1024) {
+            media_base64 = buf.toString("base64");
+            const inner = msg.message?.ephemeralMessage?.message || msg.message?.viewOnceMessage?.message || msg.message || {};
+            media_mime =
+              media_type === "image"
+                ? (inner.imageMessage?.mimetype || "image/jpeg")
+                : (inner.audioMessage?.mimetype || "audio/ogg");
+          }
+        } catch (err) {
+          console.warn("[wa-qr-bridge] Media download skipped:", err.message);
+        }
+      }
+
       await forwardToOmniHub({
         from: preferredJid,
         push_name: msg.pushName || "",
         text,
         media_type,
+        media_base64,
+        media_mime,
         message_id: msgId,
-        from_me: Boolean(msg.key?.fromMe),
+        from_me: isFromMe,
       });
     }
   });
