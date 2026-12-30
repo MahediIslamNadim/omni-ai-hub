@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Docker-free CLI automation runner for OmniAI Hub v2.5+.
+"""Docker-free CLI automation runner for OmniAI Hub v2.6+.
 
 Intended to be invoked periodically by Ubuntu systemd timer (omni-ai-hub-followup.timer)
 or manually from SSH to:
@@ -7,8 +7,9 @@ or manually from SSH to:
   2. Auto-retry recent failed outbound AI messages with exponential backoff.
   3. Dispatch due Warm/Hot autonomous follow-ups (respecting quiet night hours).
   4. Dispatch pre-visit appointment reminders & morning Telegram roster.
-  5. Send the daily evening Bengali Executive Digest to Telegram (once per day).
-  6. Run the proactive VPS Ops Watchdog & SQLite passive WAL checkpoint.
+  5. Dispatch post-visit care check-ins for recently completed appointments/orders.
+  6. Send the daily evening Bengali Executive Digest to Telegram (once per day).
+  7. Run the proactive VPS Ops Watchdog & SQLite passive WAL checkpoint.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from app import (
     daily_digest,
     followup_engine,
     ops_watchdog,
+    post_visit_care,
     retry_queue,
 )
 from app.database import Database
@@ -43,6 +45,7 @@ async def run_cycle(
     do_retry_failed: bool = True,
     do_followups: bool = True,
     do_appointment_reminders: bool = True,
+    do_post_visit_care: bool = True,
     do_digest: bool = True,
     do_ops_watchdog: bool = True,
     force_digest: bool = False,
@@ -69,6 +72,12 @@ async def run_cycle(
             ignore_quiet_hours=ignore_quiet_hours,
         )
 
+    if do_post_visit_care:
+        report["post_visit_care"] = await post_visit_care.process_post_visit_care(
+            db,
+            ignore_quiet_hours=ignore_quiet_hours,
+        )
+
     if do_digest or force_digest:
         report["daily_digest"] = await daily_digest.send_daily_digest_if_due(
             db,
@@ -83,7 +92,7 @@ async def run_cycle(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="OmniAI Hub v2.5 Autonomous Scheduler, Auto-Retry, Appointment Reminders, Ops Watchdog & Digest Runner"
+        description="OmniAI Hub v2.6 Autonomous Scheduler, Auto-Retry, Appointment/Post-Visit Care, Ops Watchdog & Digest Runner"
     )
     parser.add_argument("--db-path", default=str(config.DB_PATH), help="Path to SQLite database file")
     parser.add_argument("--all", action="store_true", help="Run all autonomous background jobs")
@@ -91,6 +100,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--retry-failed", action="store_true", help="Auto-retry recent failed outbound AI messages")
     parser.add_argument("--followups", action="store_true", help="Dispatch due autonomous follow-ups")
     parser.add_argument("--appointment-reminders", action="store_true", help="Dispatch due pre-visit appointment reminders & morning roster")
+    parser.add_argument("--post-visit-care", action="store_true", help="Dispatch post-visit care check-ins for completed leads")
     parser.add_argument("--digest", action="store_true", help="Send daily executive digest if due")
     parser.add_argument("--ops-watchdog", action="store_true", help="Run proactive VPS ops watchdog & SQLite WAL maintenance")
     parser.add_argument("--force-digest", action="store_true", help="Force-send daily digest immediately")
@@ -103,6 +113,7 @@ def main(argv: list[str] | None = None) -> int:
             args.retry_failed,
             args.followups,
             args.appointment_reminders,
+            args.post_visit_care,
             args.digest,
             args.ops_watchdog,
             args.force_digest,
@@ -117,6 +128,7 @@ def main(argv: list[str] | None = None) -> int:
             do_retry_failed=run_all or args.retry_failed,
             do_followups=run_all or args.followups,
             do_appointment_reminders=run_all or args.appointment_reminders,
+            do_post_visit_care=run_all or args.post_visit_care,
             do_digest=run_all or args.digest,
             do_ops_watchdog=run_all or args.ops_watchdog,
             force_digest=args.force_digest,
