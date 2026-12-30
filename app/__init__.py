@@ -1,3 +1,3 @@
-"""OmniAI Hub — Self-hosted WhatsApp & Messenger AI Auto-Reply Control Panel."""
+"""OmniAI Hub — Production WhatsApp & Facebook Messenger AI Control Panel."""
 
-__version__ = "2.3.0"
+__version__ = "2.4.0"
