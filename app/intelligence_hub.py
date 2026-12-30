@@ -1,21 +1,23 @@
-"""Customer Intelligence & Self-Learning Control Panel Router (v2.0).
+"""Customer Intelligence, Knowledge-Gap Remediation & Self-Learning Control Panel Router (v2.13).
 
-Exposes REST APIs and a standalone Web UI (/intelligence) for inspecting and
-managing per-contact long-term memory, Hot/Warm/Cold lead scores, Admin-learned
-Q&A patterns, and scheduled autonomous follow-ups.
+Exposes REST APIs and a standalone Premium SaaS Web UI (/intelligence) for:
+  - Per-contact long-term memory dossiers & Hot/Warm/Cold lead scoring
+  - Self-learned Admin Q&A patterns & communication style profile
+  - Scheduled autonomous follow-ups
+  - Automated Knowledge-Gap listing, on-demand scanning, and 1-click promotion to KB
+  - Live Ops & Intelligence KPI summary synced with Light & Midnight Obsidian Dark mode
 """
 
 from __future__ import annotations
 
 import html as html_lib
-import json
 from typing import Any, Callable
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
-from app import adaptive_memory, followup_engine
+from app import adaptive_memory, followup_engine, knowledge_gaps
 
 
 class MemoryPatchPayload(BaseModel):
@@ -24,12 +26,20 @@ class MemoryPatchPayload(BaseModel):
     reset_memory: bool = False
 
 
+class KnowledgeGapResolvePayload(BaseModel):
+    add_to_kb: bool = False
+    title: str = Field(default="", max_length=160)
+    answer: str = Field(default="", max_length=4000)
+    category: str = Field(default="Auto-Learned", max_length=80)
+    status: str = Field(default="resolved", max_length=24)
+
+
 def create_intelligence_router(
     repo: Any,
     require_auth: Callable[..., Any],
     require_admin: Callable[..., Any],
 ) -> APIRouter:
-    """Create the v2.0 Intelligence & Memory Control Panel router."""
+    """Create the Intelligence, Knowledge-Gap & Memory Control Panel router."""
     router = APIRouter(tags=["intelligence-v2"])
 
     @router.get("/api/intelligence/contacts/{contact_id}/dossier")
@@ -156,57 +166,392 @@ def create_intelligence_router(
         stats = await followup_engine.process_due_followups(repo, realtime=realtime, ignore_quiet_hours=True)
         return {"ok": True, **stats}
 
+    @router.get("/api/intelligence/knowledge-gaps")
+    def get_knowledge_gaps(
+        min_occurrences: int = 1,
+        limit: int = 30,
+        _user: dict = Depends(require_auth),
+    ) -> dict[str, Any]:
+        gaps = knowledge_gaps.list_open_knowledge_gaps(
+            repo,
+            min_occurrences=max(1, int(min_occurrences or 1)),
+            limit=max(1, min(100, int(limit or 30))),
+        )
+        return {"gaps": gaps, "count": len(gaps)}
+
+    @router.post("/api/intelligence/knowledge-gaps/scan")
+    async def scan_knowledge_gaps_now(_admin: dict = Depends(require_admin)) -> dict[str, Any]:
+        stats = await knowledge_gaps.scan_and_alert_knowledge_gaps(repo)
+        return {"ok": True, **stats}
+
+    @router.post("/api/intelligence/knowledge-gaps/{gap_id}/resolve")
+    def resolve_single_knowledge_gap(
+        gap_id: int,
+        payload: KnowledgeGapResolvePayload,
+        _admin: dict = Depends(require_admin),
+    ) -> dict[str, Any]:
+        if payload.add_to_kb and not (payload.answer or "").strip():
+            raise HTTPException(
+                status_code=400,
+                detail="Answer text is required when publishing to Knowledge Base.",
+            )
+        result = knowledge_gaps.resolve_knowledge_gap(
+            repo,
+            gap_id,
+            add_to_kb=bool(payload.add_to_kb),
+            title=payload.title,
+            answer=payload.answer,
+            category=payload.category or "Auto-Learned",
+            status=payload.status or "resolved",
+        )
+        if result is None:
+            raise HTTPException(status_code=404, detail="Knowledge gap not found.")
+        return {"ok": True, **result}
+
+    @router.get("/api/intelligence/ops-summary")
+    def get_ops_summary(_user: dict = Depends(require_auth)) -> dict[str, Any]:
+        adaptive_memory.ensure_tables(repo)
+        followup_engine.ensure_tables(repo)
+        knowledge_gaps.ensure_tables(repo)
+        settings = repo.get_all_settings(masked=True)
+        ai_master_enabled = str(settings.get("ai_master_enabled", "true")).lower() != "false"
+
+        with repo.connect() as conn:
+            open_gaps = int(
+                conn.execute("SELECT COUNT(*) AS c FROM knowledge_gaps WHERE status = 'open'").fetchone()["c"]
+            )
+            pending_followups = int(
+                conn.execute("SELECT COUNT(*) AS c FROM scheduled_followups WHERE status = 'pending'").fetchone()["c"]
+            )
+            learned_qa_count = int(
+                conn.execute("SELECT COUNT(*) AS c FROM admin_learned_patterns").fetchone()["c"]
+            )
+            paused_contacts = int(
+                conn.execute("SELECT COUNT(*) AS c FROM contacts WHERE ai_paused = 1").fetchone()["c"]
+            )
+            open_leads = int(
+                conn.execute("SELECT COUNT(*) AS c FROM leads WHERE status IN ('new', 'confirmed')").fetchone()["c"]
+            )
+            kb_enabled_count = int(
+                conn.execute("SELECT COUNT(*) AS c FROM knowledge_base WHERE enabled = 1").fetchone()["c"]
+            )
+
+        return {
+            "ai_master_enabled": ai_master_enabled,
+            "open_knowledge_gaps": open_gaps,
+            "pending_followups": pending_followups,
+            "learned_qa_count": learned_qa_count,
+            "paused_contacts": paused_contacts,
+            "open_leads": open_leads,
+            "kb_enabled_count": kb_enabled_count,
+        }
+
     @router.get("/intelligence", response_class=HTMLResponse)
     def intelligence_control_page(_user: dict = Depends(require_auth)) -> HTMLResponse:
         settings = repo.get_all_settings(masked=True)
         biz = html_lib.escape(settings.get("business_name") or "OmniAI Hub")
         page = f"""<!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Intelligence & Memory Hub — {biz}</title>
+  <title>Intelligence & Knowledge Hub — {biz}</title>
+  <script>
+    (function() {{
+      try {{
+        var saved = localStorage.getItem('omni_ui_theme');
+        if (saved === 'dark' || saved === 'light') {{
+          document.documentElement.setAttribute('data-theme', saved);
+        }} else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {{
+          document.documentElement.setAttribute('data-theme', 'dark');
+        }}
+      }} catch (e) {{}}
+    }})();
+  </script>
   <style>
-    :root {{ --bg:#f5f7fb; --card:#ffffff; --border:#e2e8f0; --text:#0f172a; --muted:#64748b; --accent:#2563eb; --hot:#dc2626; --warm:#d97706; --cold:#64748b; }}
-    * {{ box-sizing:border-box; }}
-    body {{ margin:0; font-family:system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); }}
-    header {{ background:#fff; border-bottom:1px solid var(--border); padding:14px 22px; display:flex; justify-content:space-between; align-items:center; }}
-    header h1 {{ margin:0; font-size:1.15rem; }}
-    a.back {{ color:var(--accent); text-decoration:none; font-weight:600; font-size:.9rem; }}
-    main {{ max-width:1160px; margin:20px auto; padding:0 16px; display:grid; grid-template-columns:1fr 1fr; gap:18px; }}
-    @media (max-width:860px) {{ main {{ grid-template-columns:1fr; }} }}
-    .card {{ background:var(--card); border:1px solid var(--border); border-radius:12px; padding:18px; }}
-    .card h2 {{ margin:0 0 12px; font-size:1rem; display:flex; justify-content:space-between; align-items:center; }}
-    .badge {{ display:inline-block; padding:3px 9px; border-radius:999px; font-size:.75rem; font-weight:600; background:#eff6ff; color:var(--accent); }}
-    .item {{ border:1px solid var(--border); border-radius:8px; padding:10px 12px; margin-bottom:10px; background:#fafcff; }}
-    .item .meta {{ font-size:.78rem; color:var(--muted); margin-bottom:4px; display:flex; justify-content:space-between; }}
-    .btn {{ background:var(--accent); color:#fff; border:none; border-radius:6px; padding:6px 12px; cursor:pointer; font-size:.82rem; font-weight:600; }}
-    .btn-del {{ background:#fee2e2; color:#b91c1c; border:none; border-radius:6px; padding:4px 8px; cursor:pointer; font-size:.75rem; }}
-    .empty {{ color:var(--muted); font-size:.88rem; padding:12px 0; }}
+    :root {{
+      --bg: #f4f6fb;
+      --surface: #ffffff;
+      --surface-soft: #f8fafc;
+      --glass: rgba(255, 255, 255, 0.84);
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --accent: #2563eb;
+      --accent-soft: rgba(37, 99, 235, 0.12);
+      --success: #059669;
+      --success-soft: rgba(5, 150, 105, 0.12);
+      --warn: #d97706;
+      --warn-soft: rgba(217, 119, 6, 0.14);
+      --danger: #dc2626;
+      --danger-soft: rgba(220, 38, 38, 0.12);
+      --shadow: 0 10px 28px -12px rgba(15, 23, 42, 0.12);
+    }}
+    html[data-theme="dark"] {{
+      --bg: #0b1120;
+      --surface: #111827;
+      --surface-soft: #172033;
+      --glass: rgba(17, 24, 39, 0.82);
+      --border: #233046;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #3b82f6;
+      --accent-soft: rgba(59, 130, 246, 0.18);
+      --success: #10b981;
+      --success-soft: rgba(16, 185, 129, 0.18);
+      --warn: #f59e0b;
+      --warn-soft: rgba(245, 158, 11, 0.18);
+      --danger: #f87171;
+      --danger-soft: rgba(248, 113, 113, 0.18);
+      --shadow: 0 14px 32px -12px rgba(0, 0, 0, 0.55);
+    }}
+    * {{ box-sizing: border-box; }}
+    body {{
+      margin: 0;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      transition: background 0.2s ease, color 0.2s ease;
+    }}
+    header {{
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: var(--glass);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border);
+      padding: 14px 24px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }}
+    .brand {{ display: flex; align-items: center; gap: 10px; }}
+    .brand-dot {{
+      width: 11px; height: 11px; border-radius: 999px;
+      background: linear-gradient(135deg, #2563eb, #10b981);
+      box-shadow: 0 0 0 4px var(--accent-soft);
+    }}
+    header h1 {{ margin: 0; font-size: 1.08rem; font-weight: 700; letter-spacing: -0.01em; }}
+    .pill {{
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 3px 10px; border-radius: 999px; font-size: .74rem; font-weight: 700;
+      background: var(--accent-soft); color: var(--accent);
+    }}
+    .pill-warn {{ background: var(--warn-soft); color: var(--warn); }}
+    .pill-ok {{ background: var(--success-soft); color: var(--success); }}
+    .header-actions {{ display: flex; align-items: center; gap: 10px; }}
+    a.back, .btn-ghost {{
+      color: var(--text); background: var(--surface-soft); border: 1px solid var(--border);
+      border-radius: 8px; padding: 7px 12px; text-decoration: none; font-weight: 600;
+      font-size: .83rem; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+    }}
+    a.back:hover, .btn-ghost:hover {{ border-color: var(--accent); color: var(--accent); }}
+    .wrap {{ max-width: 1220px; margin: 22px auto 44px; padding: 0 18px; }}
+    .kpi-grid {{
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 18px;
+    }}
+    @media (max-width: 900px) {{ .kpi-grid {{ grid-template-columns: repeat(2, 1fr); }} }}
+    @media (max-width: 520px) {{ .kpi-grid {{ grid-template-columns: 1fr; }} }}
+    .kpi {{
+      background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+      padding: 15px 17px; box-shadow: var(--shadow);
+    }}
+    .kpi-label {{ font-size: .76rem; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }}
+    .kpi-val {{ font-size: 1.65rem; font-weight: 800; margin-top: 4px; letter-spacing: -0.02em; }}
+    .kpi-sub {{ font-size: .78rem; color: var(--muted); margin-top: 2px; }}
+    .grid-2 {{ display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-top: 18px; }}
+    @media (max-width: 900px) {{ .grid-2 {{ grid-template-columns: 1fr; }} }}
+    .card {{
+      background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+      padding: 20px; box-shadow: var(--shadow);
+    }}
+    .card-head {{
+      display: flex; justify-content: space-between; align-items: center; gap: 10px;
+      margin-bottom: 14px; flex-wrap: wrap;
+    }}
+    .card h2 {{ margin: 0; font-size: 1.02rem; font-weight: 700; display: flex; align-items: center; gap: 8px; }}
+    .item {{
+      border: 1px solid var(--border); border-radius: 12px; padding: 13px 14px;
+      margin-bottom: 11px; background: var(--surface-soft);
+    }}
+    .item .meta {{
+      font-size: .77rem; color: var(--muted); margin-bottom: 6px;
+      display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;
+    }}
+    .item-q {{ font-weight: 600; margin-bottom: 4px; }}
+    .item-a {{ font-size: .88rem; color: var(--muted); }}
+    .btn {{
+      background: var(--accent); color: #fff; border: none; border-radius: 8px;
+      padding: 7px 13px; cursor: pointer; font-size: .82rem; font-weight: 600;
+    }}
+    .btn:hover {{ opacity: 0.92; }}
+    .btn-ok {{ background: var(--success); color: #fff; border: none; border-radius: 8px; padding: 6px 11px; cursor: pointer; font-size: .78rem; font-weight: 600; }}
+    .btn-del {{ background: var(--danger-soft); color: var(--danger); border: none; border-radius: 7px; padding: 5px 9px; cursor: pointer; font-size: .76rem; font-weight: 600; }}
+    .gap-form {{
+      margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border);
+      display: none; flex-direction: column; gap: 8px;
+    }}
+    .gap-form.open {{ display: flex; }}
+    .gap-form input, .gap-form textarea {{
+      width: 100%; background: var(--surface); color: var(--text);
+      border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+      font: inherit; font-size: .86rem;
+    }}
+    .gap-form textarea {{ min-height: 76px; resize: vertical; }}
+    .row-actions {{ display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 8px; }}
+    .empty {{ color: var(--muted); font-size: .88rem; padding: 10px 0; }}
+    #toast {{
+      position: fixed; right: 20px; bottom: 20px; z-index: 50;
+      background: var(--surface); color: var(--text); border: 1px solid var(--border);
+      border-left: 4px solid var(--accent); border-radius: 10px; padding: 11px 16px;
+      box-shadow: var(--shadow); font-size: .86rem; font-weight: 600; display: none;
+    }}
   </style>
 </head>
 <body>
   <header>
-    <h1>OmniAI Hub v2.0 — Intelligence & Self-Learning Memory ({biz})</h1>
-    <a class="back" href="/">&larr; Back to Dashboard</a>
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <h1>OmniAI Hub v2.0 — Intelligence & Knowledge Hub ({biz})</h1>
+      <span class="pill">v2.13</span>
+    </div>
+    <div class="header-actions">
+      <button id="theme-toggle-btn" class="btn-ghost" type="button" onclick="toggleTheme()">Theme</button>
+      <a class="back" href="/">&larr; Back to Dashboard</a>
+    </div>
   </header>
-  <main>
-    <section class="card">
-      <h2>Self-Learned Admin Q&A Bank <span id="style-badge" class="badge">Loading...</span></h2>
-      <div id="qa-list" class="empty">Loading learned patterns...</div>
+
+  <div class="wrap">
+    <section class="kpi-grid" aria-label="Live Operations Summary">
+      <div class="kpi">
+        <div class="kpi-label">Open Knowledge Gaps</div>
+        <div class="kpi-val" id="kpi-gaps">—</div>
+        <div class="kpi-sub">Unanswered customer FAQs</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">AI Paused (Human SLA)</div>
+        <div class="kpi-val" id="kpi-paused">—</div>
+        <div class="kpi-sub" id="kpi-ai-state">Checking AI status...</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Pending Follow-Ups</div>
+        <div class="kpi-val" id="kpi-fups">—</div>
+        <div class="kpi-sub" id="kpi-leads">Active leads: —</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Learned Q&A / KB</div>
+        <div class="kpi-val" id="kpi-qa">—</div>
+        <div class="kpi-sub" id="kpi-kb">Enabled KB entries: —</div>
+      </div>
     </section>
+
     <section class="card">
-      <h2>Autonomous Follow-Ups <button class="btn" onclick="runFollowups()">Run Due Now</button></h2>
-      <div id="fup-list" class="empty">Loading scheduled follow-ups...</div>
+      <div class="card-head">
+        <h2>Knowledge-Gap Remediation Queue <span id="gap-badge" class="pill pill-warn">Loading...</span></h2>
+        <button class="btn" type="button" onclick="scanGaps()">Scan Unanswered Chats Now</button>
+      </div>
+      <div id="gap-list" class="empty">Loading open knowledge gaps...</div>
     </section>
-  </main>
+
+    <div class="grid-2">
+      <section class="card">
+        <div class="card-head">
+          <h2>Self-Learned Admin Q&A Bank <span id="style-badge" class="pill">Loading...</span></h2>
+        </div>
+        <div id="qa-list" class="empty">Loading learned patterns...</div>
+      </section>
+      <section class="card">
+        <div class="card-head">
+          <h2>Autonomous Follow-Ups</h2>
+          <button class="btn" type="button" onclick="runFollowups()">Run Due Now</button>
+        </div>
+        <div id="fup-list" class="empty">Loading scheduled follow-ups...</div>
+      </section>
+    </div>
+  </div>
+
+  <div id="toast" role="status" aria-live="polite"></div>
+
   <script>
-    function esc(s) {{ const d = document.createElement('div'); d.textContent = s || ''; return d.innerHTML; }}
+    function esc(s) {{ const d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; }}
+    function showToast(msg) {{
+      const t = document.getElementById('toast');
+      t.textContent = msg;
+      t.style.display = 'block';
+      clearTimeout(window.__toastTimer);
+      window.__toastTimer = setTimeout(() => {{ t.style.display = 'none'; }}, 3400);
+    }}
+    function syncThemeBtn() {{
+      const mode = document.documentElement.getAttribute('data-theme') || 'light';
+      const btn = document.getElementById('theme-toggle-btn');
+      if (btn) btn.textContent = mode === 'dark' ? 'Light Mode' : 'Obsidian Dark';
+    }}
+    function toggleTheme() {{
+      const cur = document.documentElement.getAttribute('data-theme') || 'light';
+      const next = cur === 'dark' ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', next);
+      try {{ localStorage.setItem('omni_ui_theme', next); }} catch (e) {{}}
+      syncThemeBtn();
+    }}
+    function toggleGapEditor(id) {{
+      const form = document.getElementById('gap-form-' + id);
+      if (form) form.classList.toggle('open');
+    }}
     async function loadAll() {{
-      const [qaRes, fupRes] = await Promise.all([
+      const [opsRes, gapRes, qaRes, fupRes] = await Promise.all([
+        fetch('/api/intelligence/ops-summary'),
+        fetch('/api/intelligence/knowledge-gaps'),
         fetch('/api/intelligence/learned-qa'),
         fetch('/api/intelligence/followups')
       ]);
+      if (opsRes.ok) {{
+        const ops = await opsRes.json();
+        document.getElementById('kpi-gaps').textContent = ops.open_knowledge_gaps;
+        document.getElementById('kpi-paused').textContent = ops.paused_contacts;
+        document.getElementById('kpi-ai-state').textContent = ops.ai_master_enabled ? 'Master AI: Active' : 'Master AI: Paused';
+        document.getElementById('kpi-fups').textContent = ops.pending_followups;
+        document.getElementById('kpi-leads').textContent = 'Active leads: ' + ops.open_leads;
+        document.getElementById('kpi-qa').textContent = ops.learned_qa_count;
+        document.getElementById('kpi-kb').textContent = 'Enabled KB entries: ' + ops.kb_enabled_count;
+      }}
+      if (gapRes.ok) {{
+        const data = await gapRes.json();
+        const gaps = data.gaps || [];
+        const badge = document.getElementById('gap-badge');
+        badge.textContent = gaps.length ? `${{gaps.length}} open` : 'All Clear';
+        badge.className = gaps.length ? 'pill pill-warn' : 'pill pill-ok';
+        const el = document.getElementById('gap-list');
+        if (!gaps.length) {{
+          el.innerHTML = '<div class="empty">No open knowledge gaps found. Your Knowledge Base is covering recent customer questions.</div>';
+        }} else {{
+          el.innerHTML = gaps.map(g => `
+            <div class="item">
+              <div class="meta">
+                <span><b>#${{g.id}}</b> · Asked <b>${{g.occurrences}}x</b> · Keywords: ${{esc(g.suggested_keywords || '-')}}</span>
+                <span>Last seen: ${{esc(g.last_seen_at)}}</span>
+              </div>
+              <div class="item-q">Q: ${{esc(g.sample_question)}}</div>
+              <div class="item-a">AI fallback reply: ${{esc(g.sample_ai_reply)}}</div>
+              <div class="row-actions">
+                <button class="btn-ok" type="button" onclick="toggleGapEditor(${{g.id}})">Promote to Knowledge Base</button>
+                <button class="btn-del" type="button" onclick="dismissGap(${{g.id}})">Dismiss</button>
+              </div>
+              <div id="gap-form-${{g.id}}" class="gap-form">
+                <input id="gap-title-${{g.id}}" type="text" value="${{esc(g.sample_question)}}" placeholder="KB Title" />
+                <input id="gap-cat-${{g.id}}" type="text" value="Auto-Learned" placeholder="Category (e.g. Pricing, Clinic FAQ)" />
+                <textarea id="gap-ans-${{g.id}}" placeholder="Write the verified Bengali/English answer to publish into Knowledge Base..."></textarea>
+                <div class="row-actions">
+                  <button class="btn" type="button" onclick="publishGap(${{g.id}})">Save & Publish to KB</button>
+                  <button class="btn-ghost" type="button" onclick="toggleGapEditor(${{g.id}})">Cancel</button>
+                </div>
+              </div>
+            </div>`).join('');
+        }}
+      }}
       if (qaRes.ok) {{
         const data = await qaRes.json();
         const st = data.style_profile || {{}};
@@ -217,9 +562,9 @@ def create_intelligence_router(
         }} else {{
           el.innerHTML = data.patterns.map(p => `
             <div class="item">
-              <div class="meta"><span>#${{p.id}} · ${{esc(p.category)}} ${{p.quoted_prices ? '· ' + esc(p.quoted_prices) : ''}}</span><button class="btn-del" onclick="delQa(${{p.id}})">Delete</button></div>
-              <div><b>Q:</b> ${{esc(p.question_text)}}</div>
-              <div><b>Admin:</b> ${{esc(p.admin_reply)}}</div>
+              <div class="meta"><span>#${{p.id}} · ${{esc(p.category)}} ${{p.quoted_prices ? '· ' + esc(p.quoted_prices) : ''}}</span><button class="btn-del" type="button" onclick="delQa(${{p.id}})">Delete</button></div>
+              <div class="item-q">Q: ${{esc(p.question_text)}}</div>
+              <div class="item-a"><b>Admin:</b> ${{esc(p.admin_reply)}}</div>
             </div>`).join('');
         }}
       }}
@@ -231,16 +576,56 @@ def create_intelligence_router(
         }} else {{
           el.innerHTML = data.followups.map(f => `
             <div class="item">
-              <div class="meta"><span>Step ${{f.step_number}} · ${{esc(f.lead_tier.toUpperCase())}} (${{f.lead_score}}) · ${{esc(f.status)}}</span>${{f.status === 'pending' ? `<button class="btn-del" onclick="cancelFup(${{f.id}})">Cancel</button>` : ''}}</div>
+              <div class="meta"><span>Step ${{f.step_number}} · ${{esc((f.lead_tier || '').toUpperCase())}} (${{f.lead_score}}) · ${{esc(f.status)}}</span>${{f.status === 'pending' ? `<button class="btn-del" type="button" onclick="cancelFup(${{f.id}})">Cancel</button>` : ''}}</div>
               <div>${{esc(f.message_text)}}</div>
-              <div class="meta" style="margin-top:4px;"><span>Due: ${{esc(f.due_at)}}</span><span>Platform: ${{esc(f.platform)}}</span></div>
+              <div class="meta" style="margin-top:6px;"><span>Due: ${{esc(f.due_at)}}</span><span>Platform: ${{esc(f.platform)}}</span></div>
             </div>`).join('');
         }}
       }}
     }}
-    async function delQa(id) {{ await fetch('/api/intelligence/learned-qa/' + id, {{ method: 'DELETE' }}); loadAll(); }}
-    async function cancelFup(id) {{ await fetch('/api/intelligence/followups/' + id, {{ method: 'DELETE' }}); loadAll(); }}
-    async function runFollowups() {{ const r = await fetch('/api/intelligence/followups/run', {{ method: 'POST' }}); const j = await r.json(); alert('Processed: ' + JSON.stringify(j)); loadAll(); }}
+    async function scanGaps() {{
+      const r = await fetch('/api/intelligence/knowledge-gaps/scan', {{ method: 'POST' }});
+      if (r.ok) {{
+        const j = await r.json();
+        showToast(`Scanned ${{j.scanned_messages}} chats · ${{j.gaps_recorded}} gap(s) recorded`);
+        loadAll();
+      }} else {{
+        showToast('Scan requires Admin access.');
+      }}
+    }}
+    async function publishGap(id) {{
+      const title = document.getElementById('gap-title-' + id).value.trim();
+      const category = document.getElementById('gap-cat-' + id).value.trim() || 'Auto-Learned';
+      const answer = document.getElementById('gap-ans-' + id).value.trim();
+      if (!answer) {{ showToast('Please write an answer before publishing to Knowledge Base.'); return; }}
+      const r = await fetch('/api/intelligence/knowledge-gaps/' + id + '/resolve', {{
+        method: 'POST',
+        headers: {{ 'Content-Type': 'application/json' }},
+        body: JSON.stringify({{ add_to_kb: true, title, category, answer, status: 'resolved' }})
+      }});
+      if (r.ok) {{
+        showToast('Published to Knowledge Base and marked resolved.');
+        loadAll();
+      }} else {{
+        const err = await r.json().catch(() => ({{}}));
+        showToast(err.detail || 'Could not publish gap.');
+      }}
+    }}
+    async function dismissGap(id) {{
+      const r = await fetch('/api/intelligence/knowledge-gaps/' + id + '/resolve', {{
+        method: 'POST',
+        headers: {{ 'Content-Type': 'application/json' }},
+        body: JSON.stringify({{ add_to_kb: false, status: 'dismissed' }})
+      }});
+      if (r.ok) {{
+        showToast('Knowledge gap dismissed.');
+        loadAll();
+      }}
+    }}
+    async function delQa(id) {{ await fetch('/api/intelligence/learned-qa/' + id, {{ method: 'DELETE' }}); showToast('Learned pattern deleted.'); loadAll(); }}
+    async function cancelFup(id) {{ await fetch('/api/intelligence/followups/' + id, {{ method: 'DELETE' }}); showToast('Follow-up cancelled.'); loadAll(); }}
+    async function runFollowups() {{ const r = await fetch('/api/intelligence/followups/run', {{ method: 'POST' }}); const j = await r.json(); showToast('Processed follow-ups: ' + (j.sent || 0) + ' sent'); loadAll(); }}
+    syncThemeBtn();
     loadAll();
   </script>
 </body>
