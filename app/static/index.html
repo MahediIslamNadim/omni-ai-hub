@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>OmniAI Hub — Messaging Console</title>
   <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/premium-ui.css" />
 </head>
 <body>
   <div id="auth-overlay" class="auth-overlay hidden">
@@ -37,7 +38,7 @@
         <div class="brand-badge">OA</div>
         <div>
           <div class="brand-title" id="sidebar-biz-name">OmniAI Hub</div>
-          <div class="brand-sub">Messaging Console</div>
+          <div class="brand-sub">Messaging Console <span class="brand-version-pill">v2.11</span></div>
         </div>
       </div>
 
@@ -103,6 +104,22 @@
             <span>Team &amp; Backups</span>
           </span>
         </button>
+
+        <div class="nav-section-label" data-admin-only="true">Suites</div>
+        <a class="nav-item nav-link-external" href="/intelligence" target="_blank" rel="noopener" data-admin-only="true">
+          <span class="nav-item-main">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a7 7 0 0 0-7 7c0 2.4 1.2 4.5 3 5.7V17a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-2.3c1.8-1.2 3-3.3 3-5.7a7 7 0 0 0-7-7Z"/><path d="M9 21h6"/></svg>
+            <span>Intelligence Hub</span>
+          </span>
+          <span class="nav-ext-arrow" aria-hidden="true">↗</span>
+        </a>
+        <a class="nav-item nav-link-external" href="/whatsapp-qr" target="_blank" rel="noopener" data-admin-only="true">
+          <span class="nav-item-main">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3z"/><path d="M20 14v3h-3"/><path d="M14 20h7"/></svg>
+            <span>WhatsApp QR</span>
+          </span>
+          <span class="nav-ext-arrow" aria-hidden="true">↗</span>
+        </a>
       </nav>
 
       <div class="sidebar-footer">
@@ -134,6 +151,16 @@
             <input type="checkbox" id="master-ai-toggle" />
             <span>Master AI</span>
           </label>
+          <button type="button" id="cmdk-trigger-btn" class="cmdk-trigger-btn" title="Quick Command Palette (Ctrl+K)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <span class="cmdk-label-text">Quick Jump</span>
+            <kbd class="cmdk-kbd">⌘K</kbd>
+          </button>
+          <button type="button" id="theme-toggle-btn" class="theme-toggle-btn" title="Switch Light / Dark Theme" aria-label="Switch to Dark Mode">
+            <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+            <svg class="icon-sun hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+            <span class="theme-label">Dark</span>
+          </button>
           <button id="refresh-btn" class="btn btn-secondary btn-sm">Refresh</button>
         </div>
       </header>
@@ -873,19 +900,121 @@
             </div>
           </div>
 
+          <div class="webhook-box" style="margin-top: 10px; border-color: rgba(24, 119, 242, 0.35);">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+              <div>
+                <strong>One-Click Connect Facebook Page &amp; WhatsApp (Meta OAuth)</strong>
+                <div class="small muted">Save your Meta App ID &amp; App Secret below once, add this Redirect URI in Meta Login settings, then connect with 1 click.</div>
+              </div>
+              <button type="button" id="meta-oauth-connect-btn" class="btn btn-primary btn-sm">Connect with Facebook / WhatsApp</button>
+            </div>
+            <div class="copy-row" style="margin-top: 8px;">
+              <code id="oauth-redirect-url-display">https://your-domain/api/meta/oauth/callback</code>
+              <button type="button" id="copy-oauth-redirect-btn" class="btn btn-secondary btn-sm">Copy Redirect URI</button>
+            </div>
+            <div id="meta-oauth-picker" class="hidden" style="margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border);">
+              <div class="small" style="margin-bottom: 8px;"><strong>Select discovered Meta assets to connect &amp; auto-subscribe Webhooks:</strong></div>
+              <div class="grid-2">
+                <label class="field">
+                  <span>Facebook Page (Messenger &amp; Comments)</span>
+                  <select id="meta-oauth-page-select"></select>
+                </label>
+                <label class="field">
+                  <span>WhatsApp Business Number</span>
+                  <select id="meta-oauth-wa-select"></select>
+                </label>
+              </div>
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-top:8px; flex-wrap:wrap;">
+                <label class="small" style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                  <input type="checkbox" id="meta-oauth-subscribe-chk" checked />
+                  Auto-subscribe Page &amp; WhatsApp Webhooks
+                </label>
+                <div style="display:flex; gap:8px;">
+                  <button type="button" id="meta-oauth-cancel-btn" class="btn btn-secondary btn-sm">Cancel</button>
+                  <button type="button" id="meta-oauth-apply-btn" class="btn btn-primary btn-sm">Save &amp; Connect Selected</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="webhook-box" style="margin-top: 10px; border-color: rgba(16, 185, 129, 0.35);">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+              <div>
+                <strong>Meta App Compliance URLs &amp; Live Messenger Diagnostics</strong>
+                <div class="small muted">Paste these built-in public URLs into Meta App Settings &rarr; Basic to publish your app, or subscribe your Page directly via Graph API.</div>
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button type="button" id="meta-run-diag-btn" class="btn btn-secondary btn-sm">Run Live Diagnostics</button>
+                <button type="button" id="meta-subscribe-page-btn" class="btn btn-primary btn-sm">One-Click Subscribe Page</button>
+              </div>
+            </div>
+            <div class="copy-row" style="margin-top: 8px;">
+              <code id="privacy-url-display">https://your-domain/privacy</code>
+              <button type="button" id="copy-privacy-url-btn" class="btn btn-secondary btn-sm">Copy Privacy URL</button>
+            </div>
+            <div class="copy-row" style="margin-top: 6px;">
+              <code id="data-deletion-url-display">https://your-domain/data-deletion</code>
+              <button type="button" id="copy-data-deletion-url-btn" class="btn btn-secondary btn-sm">Copy Deletion URL</button>
+            </div>
+            <div id="meta-diag-output" class="hidden" style="margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); font-size: 0.85rem;"></div>
+          </div>
+
           <div class="grid-2">
             <label class="field">
-              <span>Meta Verify Token</span>
-              <div class="copy-row">
-                <input type="text" name="meta_verify_token" id="meta-verify-token" readonly />
-                <button type="button" id="rotate-verify-btn" class="btn btn-secondary btn-sm">Rotate</button>
-              </div>
+              <span>Meta App ID (Required for 1-Click OAuth)</span>
+              <input type="text" name="meta_app_id" placeholder="e.g., 1234567890123456" />
             </label>
             <label class="field">
-              <span>Meta App Secret (HMAC-SHA256 Security)</span>
+              <span>Meta App Secret (HMAC-SHA256 &amp; OAuth)</span>
               <input type="password" name="meta_app_secret" placeholder="Encrypted in SQLite" />
             </label>
           </div>
+          <label class="field">
+            <span>Meta Verify Token</span>
+            <div class="copy-row">
+              <input type="text" name="meta_verify_token" id="meta-verify-token" readonly />
+              <button type="button" id="rotate-verify-btn" class="btn btn-secondary btn-sm">Rotate</button>
+            </div>
+          </label>
+
+          <!-- WA_QR_WEB_UI_START -->
+          <h4 class="section-sub">WhatsApp Connection Mode (Phone QR Bridge vs Cloud API)</h4>
+          <div class="grid-2">
+            <label class="field">
+              <span>Active WhatsApp Engine</span>
+              <select name="whatsapp_provider" id="whatsapp-provider-select">
+                <option value="cloud_api">Official Meta Cloud API</option>
+                <option value="qr_bridge">WhatsApp QR Bridge (Keep Mobile App + Calls + AI)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Local QR Bridge URL</span>
+              <input type="text" name="whatsapp_qr_bridge_url" placeholder="http://127.0.0.1:3010" />
+            </label>
+          </div>
+          <label class="field">
+            <span>QR Bridge Shared Secret (X-Bridge-Secret)</span>
+            <input type="password" name="whatsapp_qr_bridge_secret" placeholder="Optional shared secret (Encrypted in SQLite)" />
+          </label>
+          <div id="wa-qr-box" class="oauth-card" style="margin: 12px 0; padding: 16px; border: 1px solid var(--border); border-radius: 12px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+              <div>
+                <strong>WhatsApp Phone Link (Live QR Code)</strong>
+                <span id="wa-qr-badge" style="margin-left:8px; padding:2px 8px; border-radius:999px; font-size:0.75rem; background:rgba(37,211,102,0.15); color:#25d366;">Auto-Live</span>
+                <div id="wa-qr-status-text" style="font-size:0.85rem; opacity:0.85; margin-top:4px;">Loading live WhatsApp QR status...</div>
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button type="button" id="wa-qr-refresh-btn" class="btn btn-primary btn-sm">Refresh QR</button>
+                <a href="/whatsapp-qr" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">Fullscreen QR</a>
+                <button type="button" id="wa-qr-logout-btn" class="btn btn-secondary btn-sm">Disconnect Phone</button>
+              </div>
+            </div>
+            <div id="wa-qr-image-wrap" class="hidden" style="margin-top:14px; text-align:center;">
+              <img id="wa-qr-image" alt="WhatsApp QR Code" style="width:260px; height:260px; max-width:100%; border-radius:10px; background:#fff; padding:10px; box-shadow:0 4px 16px rgba(0,0,0,0.2);" />
+              <div style="font-size:0.82rem; margin-top:8px; opacity:0.85;">Open WhatsApp on your phone &rarr; <strong>Linked Devices</strong> &rarr; <strong>Link a Device</strong> &rarr; Scan QR (auto-refreshes every 4s)</div>
+            </div>
+          </div>
+          <!-- WA_QR_WEB_UI_END -->
 
           <h4 class="section-sub">WhatsApp Business Cloud API</h4>
           <div class="grid-2">
@@ -1102,6 +1231,22 @@
     </main>
   </div>
 
+  <div id="cmdk-backdrop" class="cmdk-backdrop hidden" role="dialog" aria-modal="true" aria-label="Command Palette">
+    <div class="cmdk-modal">
+      <div class="cmdk-header">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <input type="text" id="cmdk-input" class="cmdk-input" placeholder="Jump to tab, suite, or action..." autocomplete="off" />
+        <kbd class="cmdk-kbd">ESC</kbd>
+      </div>
+      <div id="cmdk-list" class="cmdk-list"></div>
+      <div class="cmdk-footer">
+        <span>Use ↑↓ to navigate · ↵ to open</span>
+        <span>OmniAI Hub Console</span>
+      </div>
+    </div>
+  </div>
+
   <script src="/static/app.js"></script>
+  <script src="/static/premium-ui.js"></script>
 </body>
 </html>
