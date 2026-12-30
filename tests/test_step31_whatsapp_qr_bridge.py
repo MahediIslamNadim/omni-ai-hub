@@ -42,7 +42,6 @@ def test_verify_bridge_secret():
 
 
 def test_parse_qr_webhook_payload_customer_and_owner():
-    # Customer message
     ev = whatsapp_qr_bridge.parse_qr_webhook_payload(
         {
             "from": "8801711000000@s.whatsapp.net",
@@ -58,7 +57,6 @@ def test_parse_qr_webhook_payload_customer_and_owner():
     assert ev.from_me is False
     assert "খরচ কত" in ev.text
 
-    # Owner reply from mobile WhatsApp app
     ev_me = whatsapp_qr_bridge.parse_qr_webhook_payload(
         {
             "from": "8801711000000@s.whatsapp.net",
@@ -70,7 +68,6 @@ def test_parse_qr_webhook_payload_customer_and_owner():
     assert ev_me is not None
     assert ev_me.from_me is True
 
-    # Group chats & status broadcasts are ignored
     assert (
         whatsapp_qr_bridge.parse_qr_webhook_payload(
             {"from": "1203630123456@g.us", "text": "Group hi"}
@@ -125,7 +122,6 @@ def test_qr_webhook_secret_and_owner_auto_pause(tmp_path: Path):
     repo = app.state.db
     repo.update_settings({"whatsapp_qr_bridge_secret": "top-secret-bridge"})
 
-    # Reject wrong secret
     resp_bad = client.post(
         "/api/whatsapp-qr/webhook",
         headers={"X-Bridge-Secret": "wrong"},
@@ -133,7 +129,6 @@ def test_qr_webhook_secret_and_owner_auto_pause(tmp_path: Path):
     )
     assert resp_bad.status_code == 403
 
-    # Owner replies from mobile WhatsApp -> records human message & auto-pauses AI
     resp_owner = client.post(
         "/api/whatsapp-qr/webhook",
         headers={"X-Bridge-Secret": "top-secret-bridge"},
@@ -156,10 +151,13 @@ def test_qr_webhook_secret_and_owner_auto_pause(tmp_path: Path):
     assert int(contact["ai_paused"]) == 1
 
 
-def test_qr_webhook_queues_customer_message(tmp_path: Path):
+def test_qr_webhook_queues_customer_message_and_auto_enables_provider(tmp_path: Path):
     app, client = _make_client(tmp_path)
     if not _route_exists(app, "/api/whatsapp-qr/webhook"):
         pytest.skip("Run scripts/apply_wa_qr_bridge_patch.py to enable /api/whatsapp-qr/webhook")
+
+    repo = app.state.db
+    assert repo.get_all_settings(masked=False).get("whatsapp_provider") == "cloud_api"
 
     with patch("app.main.enqueue_inbound_message", new=AsyncMock()) as mock_enqueue:
         resp = client.post(
@@ -175,3 +173,18 @@ def test_qr_webhook_queues_customer_message(tmp_path: Path):
         assert resp.status_code == 200
         assert resp.json()["queued"] is True
         mock_enqueue.assert_awaited_once()
+
+    # Auto-switched to qr_bridge when Cloud API is unconfigured
+    assert repo.get_all_settings(masked=False).get("whatsapp_provider") == "qr_bridge"
+
+
+def test_whatsapp_qr_web_page_renders(tmp_path: Path):
+    app, client = _make_client(tmp_path)
+    if not _route_exists(app, "/whatsapp-qr"):
+        pytest.skip("Run scripts/apply_wa_qr_bridge_patch.py to enable /whatsapp-qr")
+
+    resp = client.get("/whatsapp-qr")
+    assert resp.status_code == 200
+    assert "WhatsApp QR Link" in resp.text
+    assert "/api/whatsapp-qr/status" in resp.text
+    assert "wa-qr-image" in resp.text
