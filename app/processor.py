@@ -6,7 +6,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from app import business_hours, etiquette, handoff, lead_extractor, llm_client, message_formatter, meta_client, telegram_client
+from app import business_hours, contact_profile, context_memory, etiquette, handoff, lead_extractor, llm_client, message_formatter, meta_client, telegram_client
 from app.database import Database
 
 if TYPE_CHECKING:
@@ -124,7 +124,7 @@ def extract_meta_messages(payload: dict[str, Any]) -> list[InboundMessage]:
                             InboundMessage(
                                 platform="whatsapp",
                                 sender_id=sender_id,
-                                sender_name=contacts_map.get(sender_id, sender_id),
+                                sender_name=contact_profile.resolve_whatsapp_display_name(contacts_map.get(sender_id, ""), sender_id),
                                 external_msg_id=msg_id,
                                 text=text,
                                 attachments=attachments,
@@ -183,7 +183,14 @@ def ingest_inbound_message_with_record(db: Database, item: InboundMessage) -> tu
         logger.info("Duplicate webhook message skipped: %s", item.external_msg_id)
         return None
 
-    contact = db.upsert_contact(item.platform, item.sender_id, item.sender_name)
+    existing_name = contact_profile.get_existing_contact_name(db, item.platform, item.sender_id)
+    best_name = contact_profile.choose_best_display_name(
+        item.platform,
+        item.sender_id,
+        item.sender_name,
+        existing_name=existing_name,
+    )
+    contact = db.upsert_contact(item.platform, item.sender_id, best_name)
     msg = db.record_message(
         contact_id=contact["id"],
         platform=item.platform,
@@ -307,7 +314,7 @@ async def _maybe_capture_lead(
     settings: dict[str, str],
     realtime: RealtimeHub | None = None,
 ) -> None:
-    """Auto-extract and persist customer order/lead details, with optional Telegram alert on new orders/appointments."""
+    """Auto-extract and persist customer order/lead details, with optional Telegram alert on new orders."""
     if settings.get("lead_capture_enabled", "true") != "true":
         return
     if not item.text.strip():
@@ -379,7 +386,7 @@ async def _maybe_trigger_auto_handoff(
     settings: dict[str, str],
     realtime: RealtimeHub | None = None,
 ) -> bool:
-    """Detect angry/refund/human-request/medical-urgent messages, pause AI, notify customer & Telegram."""
+    """Detect angry/refund/human-request messages, pause AI, notify customer & Telegram."""
     if settings.get("auto_handoff_enabled", "true") != "true":
         return False
     trigger = handoff.detect_handoff_trigger(
@@ -415,6 +422,9 @@ async def _maybe_trigger_auto_handoff(
                 sent_ids = await meta_client.send_whatsapp_text(
                     phone_number_id=settings.get("whatsapp_phone_number_id", ""),
                     access_token=settings.get("whatsapp_access_token", ""),
+                    provider=settings.get("whatsapp_provider", "cloud_api"),
+                    qr_bridge_url=settings.get("whatsapp_qr_bridge_url", ""),
+                    qr_bridge_secret=settings.get("whatsapp_qr_bridge_secret", ""),
                     recipient_phone=item.sender_id,
                     text=ack_text,
                     reply_to_msg_id=item.external_msg_id or None,
@@ -477,6 +487,7 @@ async def dispatch_ai_reply(
         return
 
     settings = db.get_all_settings(masked=False)
+    contact = await contact_profile.enrich_contact_identity(db, contact, settings)
 
     if settings.get("ai_master_enabled") != "true":
         db.add_webhook_log(item.platform, "skipped", 200, "AI master switch is OFF")
@@ -501,6 +512,9 @@ async def dispatch_ai_reply(
                 sent_ids = await meta_client.send_whatsapp_text(
                     phone_number_id=settings.get("whatsapp_phone_number_id", ""),
                     access_token=settings.get("whatsapp_access_token", ""),
+                    provider=settings.get("whatsapp_provider", "cloud_api"),
+                    qr_bridge_url=settings.get("whatsapp_qr_bridge_url", ""),
+                    qr_bridge_secret=settings.get("whatsapp_qr_bridge_secret", ""),
                     recipient_phone=item.sender_id,
                     text=schedule.away_message,
                     reply_to_msg_id=item.external_msg_id or None,
@@ -569,8 +583,9 @@ async def dispatch_ai_reply(
             recipient_psid=item.sender_id,
         )
 
-    history_limit = max(2, min(30, int(settings.get("history_window") or "10")))
-    full_history = db.get_contact_messages(contact["id"], limit=history_limit + merged_count)
+    history_limit = max(4, min(30, int(settings.get("history_window") or str(context_memory.DEFAULT_VERBATIM_WINDOW))))
+    deep_limit = max(history_limit * 4, context_memory.DEEP_HISTORY_FETCH_LIMIT)
+    full_history = db.get_contact_messages(contact["id"], limit=deep_limit + merged_count)
     # Exclude the current burst tail so the merged text is sent cleanly as the latest user turn
     prior_history = full_history[:-merged_count] if merged_count > 0 and len(full_history) >= merged_count else []
     kb_entries = db.list_kb(only_enabled=True)
@@ -600,12 +615,27 @@ async def dispatch_ai_reply(
             base_prompt = f"{base_prompt}\n\n{etiquette.MUSLIM_ADAB_SYSTEM_NOTE}".strip()
         if schedule.prompt_note:
             base_prompt = f"{base_prompt}\n\n{schedule.prompt_note}".strip()
+
+        if settings.get("context_memory_enabled", "true") != "false":
+            contact_leads = db.list_leads(limit=50)
+            mem_ctx = context_memory.build_contact_memory_context(
+                contact=contact,
+                all_messages=prior_history,
+                current_user_message=item.text,
+                leads=contact_leads,
+                verbatim_limit=history_limit,
+            )
+            base_prompt = f"{base_prompt}\n\n{mem_ctx.memory_block}".strip()
+            selected_history = mem_ctx.recent_history
+        else:
+            selected_history = prior_history[-history_limit:]
+
         llm_settings["system_prompt"] = base_prompt
 
         llm_kwargs: dict[str, Any] = {
             "settings": llm_settings,
             "kb_entries": kb_entries,
-            "history": prior_history[-history_limit:],
+            "history": selected_history,
             "user_message": item.text,
         }
         if media_items:
@@ -682,6 +712,9 @@ async def dispatch_ai_reply(
                 chunk_ids = await meta_client.send_whatsapp_text(
                     phone_number_id=settings.get("whatsapp_phone_number_id", ""),
                     access_token=settings.get("whatsapp_access_token", ""),
+                    provider=settings.get("whatsapp_provider", "cloud_api"),
+                    qr_bridge_url=settings.get("whatsapp_qr_bridge_url", ""),
+                    qr_bridge_secret=settings.get("whatsapp_qr_bridge_secret", ""),
                     recipient_phone=item.sender_id,
                     text=chunk,
                     reply_to_msg_id=(item.external_msg_id or None) if chunk_idx == 0 else None,
@@ -749,9 +782,10 @@ async def enqueue_inbound_message(
     if ingested is None:
         return
     contact, msg = ingested
+    settings = db.get_all_settings(masked=False)
+    contact = await contact_profile.enrich_contact_identity(db, contact, settings)
     if realtime is not None:
         await realtime.broadcast("message_received", {"contact": contact, "message": msg})
-    settings = db.get_all_settings(masked=False)
     try:
         delay = float(settings.get("debounce_seconds") or "0")
     except ValueError:
