@@ -6,7 +6,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from app import abuse_guard, adaptive_memory, business_hours, contact_profile, context_memory, etiquette, followup_engine, handoff, lead_extractor, llm_client, media_replies, message_formatter, meta_client, reply_guardrail, telegram_client
+from app import abuse_guard, adaptive_memory, business_hours, contact_profile, context_memory, etiquette, followup_engine, handoff, inbound_hooks, lead_extractor, llm_client, media_replies, message_formatter, meta_client, reply_guardrail, telegram_client
 from app.database import Database
 
 if TYPE_CHECKING:
@@ -601,6 +601,19 @@ async def dispatch_ai_reply(
     kb_entries = db.list_kb(only_enabled=True)
 
     await _maybe_capture_lead(db, contact, item, prior_history, kb_entries, settings, realtime=realtime)
+
+    # v2.7.0: Real-time reply-loop closure (appointment confirmation & post-visit feedback)
+    try:
+        await inbound_hooks.process_inbound_lifecycle_hooks(
+            db,
+            contact=contact,
+            platform=item.platform,
+            message_text=item.text,
+            settings=settings,
+            realtime=realtime,
+        )
+    except Exception as exc:
+        logger.warning("Inbound lifecycle hook skipped for contact #%s: %s", contact['id'], exc)
 
     if await _maybe_trigger_auto_handoff(db, contact, item, settings, realtime=realtime):
         return
