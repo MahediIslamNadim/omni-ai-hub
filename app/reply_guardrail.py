@@ -1,0 +1,127 @@
+"""AI Reply Guardrail Engine — prevents price hallucinations, wrong locations, prompt leaks, and unsafe medical dosing.
+
+Runs as a deterministic, zero-latency safety & accuracy layer right before any AI
+reply is delivered to WhatsApp or Facebook Messenger.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+from app import adaptive_memory
+
+_INTERNAL_LEAK_PATTERNS = (
+    re.compile(r"===\s*PER-CONTACT CONVERSATION MEMORY[\s\S]*?(?=\n\n|$)", re.IGNORECASE),
+    re.compile(r"===\s*SELF-IMPROVING ADAPTIVE MEMORY[\s\S]*?(?=\n\n|$)", re.IGNORECASE),
+    re.compile(r"-\s*Internal Staff CRM Guidance[^\n]*", re.IGNORECASE),
+    re.compile(r"\[(?:Admin Price|Quoted):[^\]]*\]", re.IGNORECASE),
+)
+
+_ANTIBIOTIC_DOSING_RE = re.compile(
+    r"(amoxicillin|azithromycin|cefixime|ciprofloxacin|metronidazole|flucloxacillin|"
+    r"অ্যামোক্সিসিলিন|অ্যাজিথ্রোমাইসিন|সেফিক্সিম|মেট্রোনিডাজল)"
+    r".{0,45}(\d+\s*(?:mg|ml|মিলিগ্রাম|বেলা|বার))",
+    re.IGNORECASE | re.DOTALL,
+)
+
+# Common wrong-city hallucinations when the clinic is in Katkhal, Mithamain, Kishoreganj
+_WRONG_CITY_PAIRS = (
+    ("সিলেট", "কাটখাল, মিঠামইন, কিশোরগঞ্জ"),
+    ("sylhet", "Katkhal, Mithamain, Kishoreganj"),
+)
+
+
+@dataclass
+class GuardrailResult:
+    safe_text: str
+    modified: bool = False
+    flags: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+
+
+def _strip_internal_leaks(text: str) -> tuple[str, bool]:
+    cleaned = text
+    changed = False
+    for pat in _INTERNAL_LEAK_PATTERNS:
+        new_val = pat.sub("", cleaned)
+        if new_val != cleaned:
+            cleaned = new_val
+            changed = True
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    return cleaned, changed
+
+
+def _extract_numeric_prices(prices: list[str]) -> set[int]:
+    nums: set[int] = set()
+    for p in prices:
+        m = re.search(r"(\d+)", p)
+        if m:
+            nums.add(int(m.group(1)))
+    return nums
+
+
+def verify_and_sanitize_reply(
+    *,
+    reply_text: str,
+    contact_long_term_memory: dict[str, Any] | None = None,
+    kb_entries: list[dict[str, Any]] | None = None,
+    system_prompt: str = "",
+) -> GuardrailResult:
+    """Validate and sanitize an AI reply against Admin quotes, KB facts, and safety rules."""
+    text = (reply_text or "").strip()
+    if not text:
+        return GuardrailResult(safe_text="", modified=False)
+
+    flags: list[str] = []
+    warnings: list[str] = []
+    modified = False
+
+    # 1. Strip any leaked internal memory headers/markers
+    text, leaked = _strip_internal_leaks(text)
+    if leaked:
+        modified = True
+        flags.append("prompt_leak_stripped")
+        warnings.append("Removed internal memory marker from AI reply.")
+
+    # 2. Enforce verified clinic location (Katkhal, Mithamain, Kishoreganj — never hallucinate Sylhet)
+    corpus = f"{system_prompt}\n" + "\n".join(str(k.get("content") or "") for k in (kb_entries or []))
+    is_katkhal_business = any(k in corpus.lower() for k in ("কাটখাল", "katkhal", "মিঠামইন", "mithamain", "কিশোরগঞ্জ", "kishoreganj"))
+    if is_katkhal_business:
+        for wrong_city, correct_loc in _WRONG_CITY_PAIRS:
+            if wrong_city.lower() in text.lower() and wrong_city.lower() not in corpus.lower():
+                text = re.sub(re.escape(wrong_city), correct_loc, text, flags=re.IGNORECASE)
+                modified = True
+                flags.append("location_corrected")
+                warnings.append(f"Corrected hallucinated location '{wrong_city}' to '{correct_loc}'.")
+
+    # 3. Cross-check AI-quoted prices against Admin's locked price for THIS customer
+    mem_facts = (contact_long_term_memory or {}).get("facts") or {}
+    locked_price_str = str(mem_facts.get("admin_quoted_price") or "").strip()
+    if locked_price_str:
+        locked_nums = _extract_numeric_prices(adaptive_memory.extract_prices(locked_price_str))
+        reply_prices = adaptive_memory.extract_prices(text)
+        reply_nums = _extract_numeric_prices(reply_prices)
+        if locked_nums and reply_nums and not (reply_nums & locked_nums):
+            # AI contradicted the Admin's direct quote for this customer -> anchor politely to Admin's quote
+            text = (
+                f"{text}\n\n"
+                f"(নোট: অ্যাডমিনের দেওয়া পূর্বে নির্ধারিত ফি অনুযায়ী আপনার জন্য {locked_price_str} প্রযোজ্য থাকবে।)"
+            )
+            modified = True
+            flags.append("admin_price_enforced")
+            warnings.append(f"AI quoted {reply_prices} which conflicted with Admin's locked price '{locked_price_str}'.")
+
+    # 4. Unsafe antibiotic/prescription dosing guard
+    if _ANTIBIOTIC_DOSING_RE.search(text):
+        if not any(m in text for m in ("ডাক্তার", "চিকিৎসক", "doctor", "পরামর্শ")):
+            text = (
+                f"{text}\n\n"
+                "বিঃদ্রঃ যেকোনো ওষুধ বা ডোজ শুরু করার আগে অবশ্যই সরাসরি আমাদের চিকিৎসকের পরামর্শ নিন।"
+            )
+            modified = True
+            flags.append("medical_dosing_disclaimer")
+            warnings.append("Added doctor consultation disclaimer for medication dosing mention.")
+
+    return GuardrailResult(safe_text=text, modified=modified, flags=flags, warnings=warnings)
