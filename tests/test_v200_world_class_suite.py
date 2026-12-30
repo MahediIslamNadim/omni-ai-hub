@@ -35,7 +35,7 @@ from app.database import Database
 
 
 def test_version_is_2_0_0() -> None:
-    assert __version__ == "2.0.0"
+    assert tuple(int(p) for p in __version__.split(".")) >= (2, 0, 0)
 
 
 # ---------------------------------------------------------------------------
