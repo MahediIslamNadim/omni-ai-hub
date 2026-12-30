@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Docker-free CLI automation runner for OmniAI Hub v2.6+.
+"""Docker-free CLI automation runner for OmniAI Hub v2.8+.
 
 Intended to be invoked periodically by Ubuntu systemd timer (omni-ai-hub-followup.timer)
 or manually from SSH to:
@@ -9,7 +9,8 @@ or manually from SSH to:
   4. Dispatch pre-visit appointment reminders & morning Telegram roster.
   5. Dispatch post-visit care check-ins for recently completed appointments/orders.
   6. Send the daily evening Bengali Executive Digest to Telegram (once per day).
-  7. Run the proactive VPS Ops Watchdog & SQLite passive WAL checkpoint.
+  7. Send the weekly Friday Bengali Growth & Conversion Report to Telegram (once per week).
+  8. Run the proactive VPS Ops Watchdog & SQLite passive WAL checkpoint.
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ from app import (
     ops_watchdog,
     post_visit_care,
     retry_queue,
+    weekly_report,
 )
 from app.database import Database
 
@@ -47,8 +49,10 @@ async def run_cycle(
     do_appointment_reminders: bool = True,
     do_post_visit_care: bool = True,
     do_digest: bool = True,
+    do_weekly_report: bool = True,
     do_ops_watchdog: bool = True,
     force_digest: bool = False,
+    force_weekly_report: bool = False,
     ignore_quiet_hours: bool = False,
 ) -> dict[str, Any]:
     """Execute one non-blocking automation cycle and return a structured JSON report."""
@@ -84,6 +88,12 @@ async def run_cycle(
             force=force_digest,
         )
 
+    if do_weekly_report or force_weekly_report:
+        report["weekly_report"] = await weekly_report.send_weekly_report_if_due(
+            db,
+            force=force_weekly_report,
+        )
+
     if do_ops_watchdog:
         report["ops_watchdog"] = await ops_watchdog.run_ops_watchdog(db)
 
@@ -92,7 +102,7 @@ async def run_cycle(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="OmniAI Hub v2.6 Autonomous Scheduler, Auto-Retry, Appointment/Post-Visit Care, Ops Watchdog & Digest Runner"
+        description="OmniAI Hub v2.8 Autonomous Scheduler, Auto-Retry, Appointment/Post-Visit Care, Ops Watchdog & Digest/Weekly Runner"
     )
     parser.add_argument("--db-path", default=str(config.DB_PATH), help="Path to SQLite database file")
     parser.add_argument("--all", action="store_true", help="Run all autonomous background jobs")
@@ -102,8 +112,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--appointment-reminders", action="store_true", help="Dispatch due pre-visit appointment reminders & morning roster")
     parser.add_argument("--post-visit-care", action="store_true", help="Dispatch post-visit care check-ins for completed leads")
     parser.add_argument("--digest", action="store_true", help="Send daily executive digest if due")
+    parser.add_argument("--weekly-report", action="store_true", help="Send weekly executive growth report if due")
     parser.add_argument("--ops-watchdog", action="store_true", help="Run proactive VPS ops watchdog & SQLite WAL maintenance")
     parser.add_argument("--force-digest", action="store_true", help="Force-send daily digest immediately")
+    parser.add_argument("--force-weekly-report", action="store_true", help="Force-send weekly growth report immediately")
     parser.add_argument("--ignore-quiet-hours", action="store_true", help="Bypass 10 PM-8 AM quiet-hours guard")
     args = parser.parse_args(argv)
 
@@ -115,8 +127,10 @@ def main(argv: list[str] | None = None) -> int:
             args.appointment_reminders,
             args.post_visit_care,
             args.digest,
+            args.weekly_report,
             args.ops_watchdog,
             args.force_digest,
+            args.force_weekly_report,
         )
     )
     db = Database(args.db_path)
@@ -130,8 +144,10 @@ def main(argv: list[str] | None = None) -> int:
             do_appointment_reminders=run_all or args.appointment_reminders,
             do_post_visit_care=run_all or args.post_visit_care,
             do_digest=run_all or args.digest,
+            do_weekly_report=run_all or args.weekly_report,
             do_ops_watchdog=run_all or args.ops_watchdog,
             force_digest=args.force_digest,
+            force_weekly_report=args.force_weekly_report,
             ignore_quiet_hours=args.ignore_quiet_hours,
         )
     )
