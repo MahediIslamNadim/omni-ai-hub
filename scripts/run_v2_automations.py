@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Docker-free CLI automation runner for OmniAI Hub v2.4+.
+"""Docker-free CLI automation runner for OmniAI Hub v2.5+.
 
 Intended to be invoked periodically by Ubuntu systemd timer (omni-ai-hub-followup.timer)
 or manually from SSH to:
   1. Sync self-improving Admin adaptive memory from recent chats.
   2. Auto-retry recent failed outbound AI messages with exponential backoff.
   3. Dispatch due Warm/Hot autonomous follow-ups (respecting quiet night hours).
-  4. Send the daily evening Bengali Executive Digest to Telegram (once per day).
-  5. Run the proactive VPS Ops Watchdog & SQLite passive WAL checkpoint.
+  4. Dispatch pre-visit appointment reminders & morning Telegram roster.
+  5. Send the daily evening Bengali Executive Digest to Telegram (once per day).
+  6. Run the proactive VPS Ops Watchdog & SQLite passive WAL checkpoint.
 """
 
 from __future__ import annotations
@@ -23,7 +24,15 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from app import adaptive_memory, config, daily_digest, followup_engine, ops_watchdog, retry_queue
+from app import (
+    adaptive_memory,
+    appointment_reminders,
+    config,
+    daily_digest,
+    followup_engine,
+    ops_watchdog,
+    retry_queue,
+)
 from app.database import Database
 
 
@@ -33,6 +42,7 @@ async def run_cycle(
     do_sync_memory: bool = True,
     do_retry_failed: bool = True,
     do_followups: bool = True,
+    do_appointment_reminders: bool = True,
     do_digest: bool = True,
     do_ops_watchdog: bool = True,
     force_digest: bool = False,
@@ -53,6 +63,12 @@ async def run_cycle(
             ignore_quiet_hours=ignore_quiet_hours,
         )
 
+    if do_appointment_reminders:
+        report["appointment_reminders"] = await appointment_reminders.process_appointment_reminders(
+            db,
+            ignore_quiet_hours=ignore_quiet_hours,
+        )
+
     if do_digest or force_digest:
         report["daily_digest"] = await daily_digest.send_daily_digest_if_due(
             db,
@@ -66,12 +82,15 @@ async def run_cycle(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="OmniAI Hub v2.4 Autonomous Scheduler, Auto-Retry, Ops Watchdog & Digest Runner")
+    parser = argparse.ArgumentParser(
+        description="OmniAI Hub v2.5 Autonomous Scheduler, Auto-Retry, Appointment Reminders, Ops Watchdog & Digest Runner"
+    )
     parser.add_argument("--db-path", default=str(config.DB_PATH), help="Path to SQLite database file")
-    parser.add_argument("--all", action="store_true", help="Run memory sync, failed-message retries, due follow-ups, daily digest, and ops watchdog")
+    parser.add_argument("--all", action="store_true", help="Run all autonomous background jobs")
     parser.add_argument("--sync-memory", action="store_true", help="Sync self-improving Admin adaptive memory")
     parser.add_argument("--retry-failed", action="store_true", help="Auto-retry recent failed outbound AI messages")
     parser.add_argument("--followups", action="store_true", help="Dispatch due autonomous follow-ups")
+    parser.add_argument("--appointment-reminders", action="store_true", help="Dispatch due pre-visit appointment reminders & morning roster")
     parser.add_argument("--digest", action="store_true", help="Send daily executive digest if due")
     parser.add_argument("--ops-watchdog", action="store_true", help="Run proactive VPS ops watchdog & SQLite WAL maintenance")
     parser.add_argument("--force-digest", action="store_true", help="Force-send daily digest immediately")
@@ -79,7 +98,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     run_all = args.all or not any(
-        (args.sync_memory, args.retry_failed, args.followups, args.digest, args.ops_watchdog, args.force_digest)
+        (
+            args.sync_memory,
+            args.retry_failed,
+            args.followups,
+            args.appointment_reminders,
+            args.digest,
+            args.ops_watchdog,
+            args.force_digest,
+        )
     )
     db = Database(args.db_path)
 
@@ -89,6 +116,7 @@ def main(argv: list[str] | None = None) -> int:
             do_sync_memory=run_all or args.sync_memory,
             do_retry_failed=run_all or args.retry_failed,
             do_followups=run_all or args.followups,
+            do_appointment_reminders=run_all or args.appointment_reminders,
             do_digest=run_all or args.digest,
             do_ops_watchdog=run_all or args.ops_watchdog,
             force_digest=args.force_digest,
