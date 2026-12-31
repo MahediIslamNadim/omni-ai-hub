@@ -1,8 +1,23 @@
-"""Deterministic Bengali/Banglish/English Auto Human Handoff detector."""
+"""Deterministic Bengali/Banglish/English Auto Human Handoff detector (v2.26.6)."""
 
 from __future__ import annotations
 
+import threading
+import unicodedata
 from dataclasses import dataclass
+from typing import Any
+
+
+def _normalize_text(text: str) -> str:
+    """Normalize case and Bengali Unicode NFC + nukta variants (ড়/ঢ়/য়)."""
+    norm = unicodedata.normalize("NFC", text or "")
+    norm = (
+        norm.replace("\u09a1\u09bc", "\u09dc")
+        .replace("\u09a2\u09bc", "\u09dd")
+        .replace("\u09af\u09bc", "\u09df")
+    )
+    return " ".join(norm.strip().lower().split())
+
 
 _HUMAN_REQUEST_KEYWORDS = (
     "মানুষের সাথে কথা",
@@ -13,11 +28,10 @@ _HUMAN_REQUEST_KEYWORDS = (
     "ম্যানেজার",
     "মালিক",
     "রিয়েল পার্সন",
-    "রিয়েল পার্সন",
     "কাস্টমার কেয়ার",
-    "কাস্টমার কেয়ার",
     "ফোনে কথা বলবো",
     "কল করুন আমাকে",
+    "কল দিন আমাকে",
     "human",
     "real person",
     "live agent",
@@ -27,8 +41,11 @@ _HUMAN_REQUEST_KEYWORDS = (
     "customer care",
     "support agent",
     "manusher sathe",
+    "manush er sathe",
     "admin er sathe",
     "manager er sathe",
+    "sorasori kotha",
+    "call den amake",
 )
 
 _REFUND_DISPUTE_KEYWORDS = (
@@ -46,6 +63,7 @@ _REFUND_DISPUTE_KEYWORDS = (
     "money back",
     "chargeback",
     "taka ferot",
+    "taka back",
     "return money",
     "damaged product",
     "defective",
@@ -58,6 +76,7 @@ _ANGRY_ESCALATION_KEYWORDS = (
     "ফ্রড",
     "চিটার",
     "বাজে সার্ভিস",
+    "বাজে ব্যবহার",
     "জঘন্য",
     "অভিযোগ",
     "কেস করবো",
@@ -75,21 +94,24 @@ _ANGRY_ESCALATION_KEYWORDS = (
     "complaint",
     "legal action",
     "baje service",
+    "baje bebohar",
     "batpar",
     "protarok",
     "report korbo",
 )
 
-
 _MEDICAL_URGENT_KEYWORDS = (
     "রক্তপাত",
     "রক্ত পড়ছে",
-    "রক্ত পড়ছে",
+    "রক্ত বের হচ্ছে",
     "ইনফেকশন",
     "পুঁজ",
+    "পুজ বের",
     "ফুলে গেছে",
     "তীব্র ব্যথা",
+    "তীব্র ব্যাথা",
     "অতিরিক্ত ব্যথা",
+    "অতিরিক্ত ব্যাথা",
     "রিং খুলে",
     "রিং আটকে",
     "সেলাই খুলে",
@@ -100,6 +122,7 @@ _MEDICAL_URGENT_KEYWORDS = (
     "ডাক্তারের সাথে কথা",
     "ডাক্তার দেখাতে",
     "জরুরি সমস্যা",
+    "জরুরী সমস্যা",
     "bleeding",
     "infection",
     "pus",
@@ -111,9 +134,56 @@ _MEDICAL_URGENT_KEYWORDS = (
     "complication",
     "emergency",
     "doctor er sathe",
+    "doctor dekhate",
     "rokto porche",
+    "rokto ber hocche",
     "fule geche",
+    "beshi betha",
+    "tibro betha",
+    "ring khule",
+    "selai khule",
+    "puj ber hocche",
+    "jor esheche",
 )
+
+_NORM_HUMAN = tuple(_normalize_text(k) for k in _HUMAN_REQUEST_KEYWORDS)
+_NORM_REFUND = tuple(_normalize_text(k) for k in _REFUND_DISPUTE_KEYWORDS)
+_NORM_ANGRY = tuple(_normalize_text(k) for k in _ANGRY_ESCALATION_KEYWORDS)
+_NORM_MEDICAL = tuple(_normalize_text(k) for k in _MEDICAL_URGENT_KEYWORDS)
+
+
+class HandoffMetrics:
+    """Thread-safe runtime counters for deterministic human handoff triggers."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._checked = 0
+        self._triggered = 0
+        self._by_category: dict[str, int] = {}
+
+    def record(self, category: str | None) -> None:
+        with self._lock:
+            self._checked += 1
+            if category:
+                self._triggered += 1
+                self._by_category[category] = self._by_category.get(category, 0) + 1
+
+    def reset(self) -> None:
+        with self._lock:
+            self._checked = 0
+            self._triggered = 0
+            self._by_category.clear()
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "checked_count": self._checked,
+                "triggered_count": self._triggered,
+                "by_category": dict(self._by_category),
+            }
+
+
+handoff_metrics = HandoffMetrics()
 
 
 @dataclass
@@ -124,54 +194,63 @@ class HandoffTrigger:
 
 
 def _parse_custom_keywords(raw: str) -> list[str]:
-    return [kw.strip().lower() for kw in (raw or "").split(",") if len(kw.strip()) >= 2]
+    return [
+        _normalize_text(kw)
+        for kw in (raw or "").split(",")
+        if len(_normalize_text(kw)) >= 2
+    ]
 
 
 def detect_handoff_trigger(message_text: str, custom_keywords: str = "") -> HandoffTrigger | None:
     """Detect whether a customer message requires immediate human takeover."""
-    text = (message_text or "").strip()
-    if not text:
+    low = _normalize_text(message_text)
+    if not low:
         return None
-    low = text.lower()
 
     for kw in _parse_custom_keywords(custom_keywords):
         if kw in low:
+            handoff_metrics.record("custom_keyword")
             return HandoffTrigger(
                 category="custom_keyword",
                 matched_keyword=kw,
                 reason=f"Custom handoff keyword matched ({kw})",
             )
 
-    for kw in _MEDICAL_URGENT_KEYWORDS:
+    for kw in _NORM_MEDICAL:
         if kw in low:
+            handoff_metrics.record("medical_urgent")
             return HandoffTrigger(
                 category="medical_urgent",
                 matched_keyword=kw,
                 reason=f"Medical / post-op urgent inquiry detected ({kw})",
             )
 
-    for kw in _ANGRY_ESCALATION_KEYWORDS:
+    for kw in _NORM_ANGRY:
         if kw in low:
+            handoff_metrics.record("angry_escalation")
             return HandoffTrigger(
                 category="angry_escalation",
                 matched_keyword=kw,
                 reason=f"Angry / complaint escalation detected ({kw})",
             )
 
-    for kw in _REFUND_DISPUTE_KEYWORDS:
+    for kw in _NORM_REFUND:
         if kw in low:
+            handoff_metrics.record("refund_dispute")
             return HandoffTrigger(
                 category="refund_dispute",
                 matched_keyword=kw,
                 reason=f"Refund / damaged item dispute detected ({kw})",
             )
 
-    for kw in _HUMAN_REQUEST_KEYWORDS:
+    for kw in _NORM_HUMAN:
         if kw in low:
+            handoff_metrics.record("human_request")
             return HandoffTrigger(
                 category="human_request",
                 matched_keyword=kw,
                 reason=f"Customer requested a human agent ({kw})",
             )
 
+    handoff_metrics.record(None)
     return None

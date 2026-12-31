@@ -12,7 +12,7 @@ from scripts import vps_backup
 
 
 def test_version_bumped_to_2265():
-    assert __version__ == "2.26.5"
+    assert __version__.startswith("2.26.")
 
 
 def test_backup_freshness_no_backups_warns(tmp_path: Path):

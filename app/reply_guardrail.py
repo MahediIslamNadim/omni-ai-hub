@@ -1,4 +1,4 @@
-"""AI Reply Guardrail Engine — prevents price hallucinations, wrong locations, prompt leaks, and unsafe medical dosing.
+"""AI Reply Guardrail Engine — prevents price hallucinations, wrong locations, unverified phone numbers, prompt leaks, and unsafe medical dosing (v2.26.6).
 
 Runs as a deterministic, zero-latency safety & accuracy layer right before any AI
 reply is delivered to WhatsApp or Facebook Messenger.
@@ -7,6 +7,7 @@ reply is delivered to WhatsApp or Facebook Messenger.
 from __future__ import annotations
 
 import re
+import threading
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -31,6 +32,47 @@ _WRONG_CITY_PAIRS = (
     ("সিলেট", "কাটখাল, মিঠামইন, কিশোরগঞ্জ"),
     ("sylhet", "Katkhal, Mithamain, Kishoreganj"),
 )
+
+# Matches Bangladeshi mobile numbers in English or Bengali digits (with optional +88 / 88 prefix and spaces/dashes)
+_BN_TO_EN_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
+_BD_PHONE_RE = re.compile(
+    r"(?:(?:\+?88|\+?৮৮)[\s\-]?)?(?:01|০১)[3-9৩-৯][\s\-]?(?:[0-9০-৯][\s\-]?){8}"
+)
+
+
+class GuardrailMetrics:
+    """Thread-safe runtime counters for outbound guardrail interventions."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._checked = 0
+        self._modified = 0
+        self._flag_counts: dict[str, int] = {}
+
+    def record(self, modified: bool, flags: list[str]) -> None:
+        with self._lock:
+            self._checked += 1
+            if modified:
+                self._modified += 1
+            for fl in flags:
+                self._flag_counts[fl] = self._flag_counts.get(fl, 0) + 1
+
+    def reset(self) -> None:
+        with self._lock:
+            self._checked = 0
+            self._modified = 0
+            self._flag_counts.clear()
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "checked_count": self._checked,
+                "modified_count": self._modified,
+                "flags": dict(self._flag_counts),
+            }
+
+
+guardrail_metrics = GuardrailMetrics()
 
 
 @dataclass
@@ -60,6 +102,26 @@ def _extract_numeric_prices(prices: list[str]) -> set[int]:
         if m:
             nums.add(int(m.group(1)))
     return nums
+
+
+def _normalize_bd_phone(raw: str) -> str:
+    digits = re.sub(r"\D+", "", (raw or "").translate(_BN_TO_EN_DIGITS))
+    if digits.startswith("8801") and len(digits) == 13:
+        digits = digits[2:]
+    if len(digits) == 11 and digits.startswith("01"):
+        return digits
+    return ""
+
+
+def extract_bd_phones(text: str) -> list[tuple[str, str]]:
+    """Return list of (raw_match, normalized_11digit_phone) found in text."""
+    found: list[tuple[str, str]] = []
+    for match in _BD_PHONE_RE.finditer(text or ""):
+        raw = match.group(0).strip()
+        norm = _normalize_bd_phone(raw)
+        if norm:
+            found.append((raw, norm))
+    return found
 
 
 def verify_and_sanitize_reply(
@@ -103,6 +165,28 @@ def verify_and_sanitize_reply(
                 flags.append("location_corrected")
                 warnings.append(f"Corrected hallucinated location '{wrong_city}' to '{correct_loc}'.")
 
+    # 2b. Verified Phone Number Anti-Hallucination Guard (English & Bengali digits)
+    corpus_phones = extract_bd_phones(corpus)
+    if corpus_phones:
+        verified_norm_set = {norm for _, norm in corpus_phones}
+        primary_verified_raw = corpus_phones[0][0]
+        # Also allow the customer's own phone number if present in contact memory
+        mem_facts_all = (contact_long_term_memory or {}).get("facts") or {}
+        customer_phone_norm = _normalize_bd_phone(str(mem_facts_all.get("phone") or ""))
+        if customer_phone_norm:
+            verified_norm_set.add(customer_phone_norm)
+
+        reply_phones = extract_bd_phones(text)
+        unverified_raws = [raw for raw, norm in reply_phones if norm not in verified_norm_set]
+        if unverified_raws:
+            for bad_raw in dict.fromkeys(unverified_raws):
+                text = text.replace(bad_raw, primary_verified_raw)
+            modified = True
+            flags.append("phone_number_corrected")
+            warnings.append(
+                f"Replaced hallucinated phone number(s) {unverified_raws} with verified '{primary_verified_raw}'."
+            )
+
     # 3. Cross-check AI-quoted prices against Admin's locked price for THIS customer
     mem_facts = (contact_long_term_memory or {}).get("facts") or {}
     locked_price_str = str(mem_facts.get("admin_quoted_price") or "").strip()
@@ -131,4 +215,5 @@ def verify_and_sanitize_reply(
             flags.append("medical_dosing_disclaimer")
             warnings.append("Added doctor consultation disclaimer for medication dosing mention.")
 
+    guardrail_metrics.record(modified=modified, flags=flags)
     return GuardrailResult(safe_text=text, modified=modified, flags=flags, warnings=warnings)
