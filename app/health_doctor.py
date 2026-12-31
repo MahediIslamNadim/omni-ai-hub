@@ -16,7 +16,7 @@ import httpx
 
 from app import __version__
 from app.config import COOKIE_SECURE, SECRET_FILE
-from app import backup_manager, handoff, model_registry, prompt_shield, quota_guard, reply_cache, reply_guardrail, security
+from app import backup_manager, handoff, log_shield, model_registry, prompt_shield, quota_guard, reply_cache, reply_guardrail, security
 from app.database import Database, utc_now
 
 
@@ -385,6 +385,25 @@ def run_production_doctor(
                 f"All configured LLM URLs safe ({ssrf_stats['checked_count']} validated, {ssrf_stats['blocked_count']} SSRF attempt(s) blocked).",
             )
         )
+
+    ls_active = log_shield.is_installed()
+    ls_stats = log_shield.log_shield_metrics.snapshot()
+    checks.append(
+        _check(
+            "log_secret_redaction",
+            "security",
+            "Journald Secret-Redacting Log Shield",
+            "ok" if ls_active else "warn",
+            (
+                f"Active across {len(ls_stats['installed_loggers'])} logger(s) "
+                f"({ls_stats['records_processed']} records scanned, "
+                f"{ls_stats['records_redacted']} secret leak(s) scrubbed)."
+            )
+            if ls_active
+            else "Global SecretRedactingLogFilter is not attached to root logger.",
+            "" if ls_active else "Call app.log_shield.install_global_log_shield() during startup.",
+        )
+    )
 
     secret_exists = SECRET_FILE.exists()
     checks.append(
