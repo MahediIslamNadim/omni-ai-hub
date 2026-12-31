@@ -1650,3 +1650,45 @@ input[readonly] {
     grid-template-columns: 1fr;
   }
 }
+
+/* v2.23.0 Customer Dossier & Inline Rename Panel */
+.dossier-panel {
+  border-bottom: 1px solid var(--border, #e2e8f0);
+  background: var(--surface-2, rgba(15, 23, 42, 0.03));
+  padding: 10px 14px;
+  font-size: 13px;
+}
+.dossier-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.dossier-head-actions {
+  display: flex;
+  gap: 6px;
+}
+.dossier-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px;
+}
+.dossier-card {
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 10px;
+  padding: 8px 10px;
+  background: var(--surface, #ffffff);
+}
+.dossier-card h4 {
+  margin: 0 0 6px 0;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  opacity: 0.75;
+}
+.dossier-item {
+  font-size: 12px;
+  line-height: 1.45;
+  margin-bottom: 4px;
+}
