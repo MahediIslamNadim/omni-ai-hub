@@ -1,14 +1,26 @@
-"""Unified Automation Health & Ops Telemetry Collector (v2.17.0).
+"""Unified Automation Health, Live Toggle Controls & Ops Telemetry (v2.18.0).
 
-Inspects the live state of all OmniAI Hub v2.x autonomous background engines
-directly from SQLite (safely tolerating uninitialized tables on fresh installs)
-so Admins can verify VPS timer health from the Web UI without SSH access.
+Inspects and controls the live state of all OmniAI Hub v2.x autonomous background
+engines directly via SQLite (safely tolerating uninitialized tables on fresh
+installs) so Admins can monitor and toggle VPS automations from the browser
+without SSH access.
 """
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
 from typing import Any
+
+ENGINE_SETTING_MAP: dict[str, str] = {
+    "ai_master": "ai_master_enabled",
+    "followup_engine": "followup_enabled",
+    "retry_queue": "outbound_retry_enabled",
+    "knowledge_gaps": "knowledge_gaps_enabled",
+    "sla_monitor": "sla_watchdog_enabled",
+    "appointment_reminders": "appointment_reminders_enabled",
+    "post_visit_care": "post_visit_care_enabled",
+    "telegram_commands": "telegram_commands_enabled",
+}
 
 
 def _utc_iso() -> str:
@@ -58,6 +70,9 @@ def collect_automation_health(db: Any) -> dict[str, Any]:
                 "id": "adaptive_memory",
                 "name": "Adaptive Memory & Q&A Learning",
                 "enabled": True,
+                "setting_enabled": True,
+                "toggleable": False,
+                "setting_key": None,
                 "status": "healthy",
                 "metric_label": f"{qa_cnt} Q&A · {ltm_cnt} dossiers",
                 "detail": "Auto-syncs Admin replies & customer facts",
@@ -80,6 +95,9 @@ def collect_automation_health(db: Any) -> dict[str, Any]:
                 "id": "followup_engine",
                 "name": "Autonomous Follow-Up Scheduler",
                 "enabled": fup_enabled and ai_master_on,
+                "setting_enabled": fup_enabled,
+                "toggleable": True,
+                "setting_key": ENGINE_SETTING_MAP["followup_engine"],
                 "status": "healthy" if (fup_enabled and ai_master_on) else "paused",
                 "metric_label": f"{fup_pending} pending · {fup_sent} sent",
                 "detail": "Quiet-night protected Warm/Hot lead follow-ups",
@@ -98,7 +116,10 @@ def collect_automation_health(db: Any) -> dict[str, Any]:
                 "id": "retry_queue",
                 "name": "Outbound Delivery Recovery",
                 "enabled": retry_enabled,
-                "status": "attention" if retry_pending > 0 else ("healthy" if retry_enabled else "paused"),
+                "setting_enabled": retry_enabled,
+                "toggleable": True,
+                "setting_key": ENGINE_SETTING_MAP["retry_queue"],
+                "status": "attention" if (retry_enabled and retry_pending > 0) else ("healthy" if retry_enabled else "paused"),
                 "metric_label": f"{retry_pending} queued for retry",
                 "detail": "Exponential backoff (2m → 10m → 30m)",
             }
@@ -116,7 +137,10 @@ def collect_automation_health(db: Any) -> dict[str, Any]:
                 "id": "knowledge_gaps",
                 "name": "Knowledge-Gap Detector",
                 "enabled": gaps_enabled,
-                "status": "attention" if open_gaps > 0 else ("healthy" if gaps_enabled else "paused"),
+                "setting_enabled": gaps_enabled,
+                "toggleable": True,
+                "setting_key": ENGINE_SETTING_MAP["knowledge_gaps"],
+                "status": "attention" if (gaps_enabled and open_gaps > 0) else ("healthy" if gaps_enabled else "paused"),
                 "metric_label": f"{open_gaps} open gap(s)",
                 "detail": "Clusters uncertain AI replies for 1-click KB promotion",
             }
@@ -130,7 +154,10 @@ def collect_automation_health(db: Any) -> dict[str, Any]:
                 "id": "sla_monitor",
                 "name": "Human-Takeover SLA Watchdog",
                 "enabled": sla_enabled,
-                "status": "attention" if paused_chats > 0 else ("healthy" if sla_enabled else "paused"),
+                "setting_enabled": sla_enabled,
+                "toggleable": True,
+                "setting_key": ENGINE_SETTING_MAP["sla_monitor"],
+                "status": "attention" if (sla_enabled and paused_chats > 0) else ("healthy" if sla_enabled else "paused"),
                 "metric_label": f"{paused_chats} paused chat(s)",
                 "detail": "Alerts on overdue handoffs & auto-resumes idle chats",
             }
@@ -148,6 +175,9 @@ def collect_automation_health(db: Any) -> dict[str, Any]:
                 "id": "appointment_reminders",
                 "name": "Appointment Pre-Visit Reminders",
                 "enabled": rem_enabled,
+                "setting_enabled": rem_enabled,
+                "toggleable": True,
+                "setting_key": ENGINE_SETTING_MAP["appointment_reminders"],
                 "status": "healthy" if rem_enabled else "paused",
                 "metric_label": f"{rem_sent} reminder(s) sent",
                 "detail": "Day-before evening & same-day morning Bengali alerts",
@@ -169,6 +199,9 @@ def collect_automation_health(db: Any) -> dict[str, Any]:
                 "id": "post_visit_care",
                 "name": "Post-Visit Care & Patient Ratings",
                 "enabled": pvc_enabled,
+                "setting_enabled": pvc_enabled,
+                "toggleable": True,
+                "setting_key": ENGINE_SETTING_MAP["post_visit_care"],
                 "status": "healthy" if pvc_enabled else "paused",
                 "metric_label": rating_str,
                 "detail": "24h post-visit check-in & 1–5★ feedback capture",
@@ -188,6 +221,9 @@ def collect_automation_health(db: Any) -> dict[str, Any]:
                 "id": "telegram_commands",
                 "name": "Telegram Admin Command Center",
                 "enabled": tg_active,
+                "setting_enabled": tg_cmd_enabled,
+                "toggleable": True,
+                "setting_key": ENGINE_SETTING_MAP["telegram_commands"],
                 "status": "healthy" if tg_active else "paused",
                 "metric_label": f"Offset #{last_uid}" if tg_active else "Not configured",
                 "detail": "/status, /gaps, /teach, /kb, /paused, /resume",
@@ -210,6 +246,9 @@ def collect_automation_health(db: Any) -> dict[str, Any]:
                 "id": "broadcast_engine",
                 "name": "Segmented Broadcast Engine",
                 "enabled": True,
+                "setting_enabled": True,
+                "toggleable": False,
+                "setting_key": None,
                 "status": "healthy",
                 "metric_label": f"{bc_count} campaign(s) · {bc_sent_msgs} sent",
                 "detail": "Opt-out & quiet-hours guarded announcements",
@@ -235,4 +274,36 @@ def collect_automation_health(db: Any) -> dict[str, Any]:
             "attention_count": attention_count,
         },
         "engines": engines,
+    }
+
+
+def set_automation_engine_enabled(
+    db: Any,
+    engine_id: str,
+    enabled: bool,
+    *,
+    actor: str = "admin",
+) -> dict[str, Any]:
+    """Toggle a supported automation engine (or ai_master) and record an audit log."""
+    clean_id = (engine_id or "").strip().lower()
+    setting_key = ENGINE_SETTING_MAP.get(clean_id)
+    if not setting_key:
+        supported = ", ".join(sorted(ENGINE_SETTING_MAP.keys()))
+        raise ValueError(f"Engine '{clean_id}' is not toggleable. Supported: {supported}")
+
+    val = "true" if bool(enabled) else "false"
+    db.update_settings({setting_key: val})
+    if hasattr(db, "add_webhook_log"):
+        db.add_webhook_log(
+            "system",
+            "automation_toggle",
+            200,
+            f"{actor} set {clean_id} ({setting_key})={val}",
+        )
+
+    return {
+        "engine_id": clean_id,
+        "setting_key": setting_key,
+        "enabled": bool(enabled),
+        "health": collect_automation_health(db),
     }

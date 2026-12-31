@@ -1,4 +1,4 @@
-"""Customer Intelligence, Automation Health, Knowledge-Gap & Broadcast Studio Router (v2.17).
+"""Customer Intelligence, Automation Health & Toggles, Knowledge-Gap & Broadcast Studio Router (v2.18).
 
 Exposes REST APIs and a standalone Premium SaaS Web UI (/intelligence) for:
   - Per-contact long-term memory dossiers & Hot/Warm/Cold lead scoring
@@ -6,7 +6,7 @@ Exposes REST APIs and a standalone Premium SaaS Web UI (/intelligence) for:
   - Scheduled autonomous follow-ups
   - Automated Knowledge-Gap listing, on-demand scanning, and 1-click promotion to KB
   - Interactive Targeted Broadcast Studio (Dry-Run Preview, Safe Dispatch & History)
-  - Unified Automation Health Grid across all 9 v2.x autonomous background engines
+  - Unified Automation Health Grid with Live Per-Engine & Master AI Toggle Controls
   - Live Ops & Intelligence KPI summary synced with Light & Midnight Obsidian Dark mode
 """
 
@@ -46,6 +46,10 @@ class BroadcastPreviewPayload(BaseModel):
 class BroadcastSendPayload(BroadcastPreviewPayload):
     title: str = Field(..., min_length=2, max_length=120)
     ignore_quiet_hours: bool = False
+
+
+class AutomationTogglePayload(BaseModel):
+    enabled: bool
 
 
 def create_intelligence_router(
@@ -264,6 +268,23 @@ def create_intelligence_router(
     def get_automations_health(_user: dict = Depends(require_auth)) -> dict[str, Any]:
         return automation_status.collect_automation_health(repo)
 
+    @router.patch("/api/intelligence/automations/{engine_id}/toggle")
+    def toggle_automation_engine(
+        engine_id: str,
+        payload: AutomationTogglePayload,
+        admin: dict = Depends(require_admin),
+    ) -> dict[str, Any]:
+        try:
+            res = automation_status.set_automation_engine_enabled(
+                repo,
+                engine_id,
+                payload.enabled,
+                actor=str(admin.get("username") or "admin"),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return {"ok": True, **res}
+
     @router.post("/api/intelligence/broadcasts/preview")
     def preview_broadcast(
         payload: BroadcastPreviewPayload,
@@ -431,12 +452,20 @@ def create_intelligence_router(
     @media (max-width: 600px) {{ .engine-grid {{ grid-template-columns: 1fr; }} }}
     .engine-tile {{
       border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px;
-      background: var(--surface-soft); display: flex; flex-direction: column; gap: 4px;
+      background: var(--surface-soft); display: flex; flex-direction: column; gap: 5px;
     }}
     .engine-top {{ display: flex; justify-content: space-between; align-items: center; gap: 8px; }}
+    .engine-foot {{ display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 4px; }}
     .engine-name {{ font-size: .86rem; font-weight: 700; }}
     .engine-metric {{ font-size: .82rem; font-weight: 600; color: var(--accent); }}
     .engine-detail {{ font-size: .76rem; color: var(--muted); }}
+    .btn-toggle {{
+      border: 1px solid var(--border); border-radius: 999px; padding: 3px 10px;
+      font-size: .73rem; font-weight: 700; cursor: pointer;
+      background: var(--surface); color: var(--text);
+    }}
+    .btn-toggle:hover {{ border-color: var(--accent); color: var(--accent); }}
+    .btn-toggle-off {{ background: var(--success-soft); color: var(--success); border-color: transparent; }}
     .grid-2 {{ display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-top: 18px; }}
     @media (max-width: 900px) {{ .grid-2 {{ grid-template-columns: 1fr; }} }}
     .card {{
@@ -502,7 +531,7 @@ def create_intelligence_router(
     <div class="brand">
       <span class="brand-dot"></span>
       <h1>OmniAI Hub v2.0 — Intelligence & Knowledge Hub ({biz})</h1>
-      <span class="pill">v2.17</span>
+      <span class="pill">v2.18</span>
     </div>
     <div class="header-actions">
       <button id="theme-toggle-btn" class="btn-ghost" type="button" onclick="toggleTheme()">Theme</button>
@@ -537,7 +566,10 @@ def create_intelligence_router(
     <section class="card">
       <div class="card-head">
         <h2>Autonomous Engines Health <span id="auto-health-badge" class="pill">Loading...</span></h2>
-        <button class="btn-ghost" type="button" onclick="loadAll()">Refresh Telemetry</button>
+        <div class="header-actions">
+          <button id="master-ai-toggle-btn" class="btn-ghost" type="button" onclick="toggleMasterAi()">Master AI: ...</button>
+          <button class="btn-ghost" type="button" onclick="loadAll()">Refresh Telemetry</button>
+        </div>
       </div>
       <div id="auto-health-grid" class="engine-grid"><div class="empty">Loading automation telemetry...</div></div>
     </section>
@@ -604,6 +636,7 @@ def create_intelligence_router(
   <div id="toast" role="status" aria-live="polite"></div>
 
   <script>
+    window.__aiMasterEnabled = true;
     function esc(s) {{ const d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; }}
     function showToast(msg) {{
       const t = document.getElementById('toast');
@@ -623,6 +656,23 @@ def create_intelligence_router(
       document.documentElement.setAttribute('data-theme', next);
       try {{ localStorage.setItem('omni_ui_theme', next); }} catch (e) {{}}
       syncThemeBtn();
+    }}
+    async function toggleEngine(engineId, nextEnabled) {{
+      const r = await fetch('/api/intelligence/automations/' + encodeURIComponent(engineId) + '/toggle', {{
+        method: 'PATCH',
+        headers: {{ 'Content-Type': 'application/json' }},
+        body: JSON.stringify({{ enabled: !!nextEnabled }})
+      }});
+      if (r.ok) {{
+        showToast(`${{engineId}} ${{nextEnabled ? 'enabled' : 'paused'}}.`);
+        loadAll();
+      }} else {{
+        const err = await r.json().catch(() => ({{}}));
+        showToast(err.detail || 'Admin permission required to toggle automations.');
+      }}
+    }}
+    function toggleMasterAi() {{
+      toggleEngine('ai_master', !window.__aiMasterEnabled);
     }}
     function toggleGapEditor(id) {{
       const form = document.getElementById('gap-form-' + id);
@@ -715,6 +765,9 @@ def create_intelligence_router(
       }}
       if (healthRes.ok) {{
         const h = await healthRes.json();
+        window.__aiMasterEnabled = !!h.ai_master_enabled;
+        const mBtn = document.getElementById('master-ai-toggle-btn');
+        if (mBtn) mBtn.textContent = h.ai_master_enabled ? 'Pause Master AI' : 'Resume Master AI';
         const badge = document.getElementById('auto-health-badge');
         const sum = h.summary || {{}};
         badge.textContent = `${{sum.enabled_engines || 0}}/${{sum.total_engines || 0}} active · ${{(h.overall_status || 'healthy').toUpperCase()}}`;
@@ -722,6 +775,9 @@ def create_intelligence_router(
         const grid = document.getElementById('auto-health-grid');
         grid.innerHTML = (h.engines || []).map(e => {{
           const cls = e.status === 'healthy' ? 'pill pill-ok' : (e.status === 'attention' ? 'pill pill-warn' : 'pill pill-muted');
+          const toggleBtn = e.toggleable
+            ? `<button class="btn-toggle ${{e.setting_enabled ? '' : 'btn-toggle-off'}}" type="button" onclick="toggleEngine('${{esc(e.id)}}', ${{!e.setting_enabled}})">${{e.setting_enabled ? 'Pause' : 'Enable'}}</button>`
+            : '<span class="engine-detail">Core</span>';
           return `
             <div class="engine-tile">
               <div class="engine-top">
@@ -729,7 +785,10 @@ def create_intelligence_router(
                 <span class="${{cls}}">${{esc(e.status)}}</span>
               </div>
               <div class="engine-metric">${{esc(e.metric_label)}}</div>
-              <div class="engine-detail">${{esc(e.detail)}}</div>
+              <div class="engine-foot">
+                <span class="engine-detail">${{esc(e.detail)}}</span>
+                ${{toggleBtn}}
+              </div>
             </div>`;
         }}).join('');
       }}
