@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from . import kb_retriever, prompt_shield, reply_cache
+from . import kb_retriever, prompt_shield, reply_cache, security
 from .model_registry import llm_circuit_breaker
 
 logger = logging.getLogger("omni_ai_hub.llm")
@@ -282,6 +282,14 @@ async def fetch_available_models(
             "models": [],
             "error": "Base URL is empty.",
         }
+    url_ok, url_reason = security.validate_outbound_url(endpoint, allow_loopback=True)
+    if not url_ok:
+        return {
+            "ok": False,
+            "endpoint": endpoint,
+            "models": [],
+            "error": f"Blocked unsafe endpoint URL: {url_reason}",
+        }
 
     headers: dict[str, str] = {"Accept": "application/json"}
     clean_key = (api_key or "").strip()
@@ -439,6 +447,9 @@ async def transcribe_audio_whisper(
     endpoint = _normalize_transcription_endpoint(base_url)
     if not endpoint:
         raise ValueError("Audio STT Base URL is not configured.")
+    url_ok, url_reason = security.validate_outbound_url(endpoint, allow_loopback=True)
+    if not url_ok:
+        raise ValueError(f"Blocked unsafe Audio STT URL: {url_reason}")
 
     clean_mime = (mime_type or "audio/ogg").split(";")[0].strip().lower() or "audio/ogg"
     ext = _audio_format_from_mime(clean_mime)
@@ -500,6 +511,9 @@ async def _call_openai_compatible(
     endpoint = _normalize_endpoint(base_url)
     if not endpoint:
         raise ValueError("LLM Base URL is not configured.")
+    url_ok, url_reason = security.validate_outbound_url(endpoint, allow_loopback=True)
+    if not url_ok:
+        raise ValueError(f"Blocked unsafe LLM endpoint URL: {url_reason}")
 
     headers = {"Content-Type": "application/json"}
     if api_key:
