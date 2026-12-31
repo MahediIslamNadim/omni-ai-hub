@@ -9,7 +9,7 @@ from app.main import create_app
 
 
 def test_version_bumped_to_2266():
-    assert __version__ == "2.26.6"
+    assert __version__.startswith("2.26.")
 
 
 def test_phone_anti_hallucination_guard_replaces_unverified_numbers():

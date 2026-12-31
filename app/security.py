@@ -5,7 +5,10 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
+import threading
+from urllib.parse import urlparse
 import re
 import secrets
 import time
@@ -215,3 +218,127 @@ def verify_meta_signature(
         return False
     computed = hmac.new(clean_secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
     return hmac.compare_digest(computed, provided_hex)
+
+
+_BLOCKED_METADATA_HOSTS = {
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata.azure.com",
+    "instance-data",
+    "instance-data.ec2.internal",
+}
+
+_BLOCKED_METADATA_IPS = {
+    "169.254.169.254",
+    "169.254.170.2",
+    "100.100.100.200",
+    "fd00:ec2::254",
+}
+
+_LOOPBACK_HOSTS = {"localhost", "localhost.localdomain", "127.0.0.1", "::1"}
+
+
+class SSRFGuardMetrics:
+    """Thread-safe runtime telemetry for outbound URL SSRF validation."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._checked = 0
+        self._blocked = 0
+        self._reasons: dict[str, int] = {}
+
+    def record(self, allowed: bool, reason: str = "") -> None:
+        with self._lock:
+            self._checked += 1
+            if not allowed:
+                self._blocked += 1
+                key = reason or "blocked"
+                self._reasons[key] = self._reasons.get(key, 0) + 1
+
+    def reset(self) -> None:
+        with self._lock:
+            self._checked = 0
+            self._blocked = 0
+            self._reasons.clear()
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "checked_count": self._checked,
+                "blocked_count": self._blocked,
+                "reasons": dict(self._reasons),
+            }
+
+
+ssrf_metrics = SSRFGuardMetrics()
+
+
+def validate_outbound_url(
+    url: str,
+    *,
+    allow_loopback: bool = True,
+    allow_private_lan: bool = False,
+) -> tuple[bool, str]:
+    """Validate an outbound HTTP(S) URL against SSRF, cloud-metadata, and unsafe-scheme attacks."""
+    raw = (url or "").strip()
+    if not raw:
+        ssrf_metrics.record(False, "empty_url")
+        return False, "URL is empty."
+
+    parsed = urlparse(raw)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in {"http", "https"}:
+        ssrf_metrics.record(False, "invalid_scheme")
+        return False, f"Unsupported URL scheme '{scheme or 'none'}' (only http/https allowed)."
+
+    if parsed.username or parsed.password:
+        ssrf_metrics.record(False, "embedded_credentials")
+        return False, "Embedded credentials in URL are not allowed."
+
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        ssrf_metrics.record(False, "missing_host")
+        return False, "URL is missing a valid hostname."
+
+    if host in _BLOCKED_METADATA_HOSTS or host.endswith(".internal"):
+        ssrf_metrics.record(False, "cloud_metadata_host")
+        return False, f"Cloud metadata/internal host '{host}' is blocked."
+
+    if host in _LOOPBACK_HOSTS:
+        if allow_loopback:
+            ssrf_metrics.record(True)
+            return True, "ok"
+        ssrf_metrics.record(False, "loopback_blocked")
+        return False, f"Loopback host '{host}' is blocked."
+
+    try:
+        ip_obj = ipaddress.ip_address(host)
+    except ValueError:
+        ssrf_metrics.record(True)
+        return True, "ok"
+
+    # Unwrap IPv4-mapped IPv6 addresses (e.g. ::ffff:169.254.169.254)
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        ip_obj = ip_obj.ipv4_mapped
+
+    if str(ip_obj) in _BLOCKED_METADATA_IPS:
+        ssrf_metrics.record(False, "cloud_metadata_ip")
+        return False, f"Cloud metadata IP '{ip_obj}' is blocked."
+
+    if ip_obj.is_loopback:
+        if allow_loopback:
+            ssrf_metrics.record(True)
+            return True, "ok"
+        ssrf_metrics.record(False, "loopback_blocked")
+        return False, f"Loopback IP '{ip_obj}' is blocked."
+
+    if ip_obj.is_link_local or ip_obj.is_multicast or ip_obj.is_unspecified or ip_obj.is_reserved:
+        ssrf_metrics.record(False, "restricted_ip_range")
+        return False, f"Restricted/link-local IP '{ip_obj}' is blocked."
+
+    if ip_obj.is_private and not allow_private_lan:
+        ssrf_metrics.record(False, "private_lan_blocked")
+        return False, f"Private LAN IP '{ip_obj}' is blocked."
+
+    ssrf_metrics.record(True)
+    return True, "ok"
