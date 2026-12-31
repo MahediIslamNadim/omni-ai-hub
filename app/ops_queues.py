@@ -470,3 +470,207 @@ def update_appointment_status(
         "customer_name": updated.get("customer_name") or "",
         "status": updated.get("status") or clean_status,
     }
+
+
+def get_contact_dossier(db: Any, contact_id: int) -> dict[str, Any] | None:
+    """Return a unified Customer Memory, Lead, Reminder, and Feedback dossier."""
+    from app import adaptive_memory, contact_profile
+
+    contact = db.get_contact(contact_id)
+    if not contact:
+        return None
+
+    ltm = adaptive_memory.get_contact_long_term_memory(db, contact_id)
+    with db.connect() as conn:
+        lead_rows = conn.execute(
+            """
+            SELECT id, lead_type, customer_name, phone, address, product, notes, status, created_at, updated_at
+            FROM leads
+            WHERE contact_id = ?
+            ORDER BY id DESC
+            LIMIT 20
+            """,
+            (contact_id,),
+        ).fetchall()
+
+        msg_stats = conn.execute(
+            """
+            SELECT
+                COUNT(*) AS total,
+                SUM(CASE WHEN direction = 'inbound' THEN 1 ELSE 0 END) AS inbound,
+                SUM(CASE WHEN direction = 'outbound' THEN 1 ELSE 0 END) AS outbound,
+                SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed
+            FROM messages
+            WHERE contact_id = ?
+            """,
+            (contact_id,),
+        ).fetchone()
+
+        reminders: list[dict[str, Any]] = []
+        try:
+            rem_rows = conn.execute(
+                """
+                SELECT id, lead_id, visit_date, reminder_kind, status, error_detail, sent_at
+                FROM appointment_reminder_log
+                WHERE contact_id = ?
+                ORDER BY id DESC
+                LIMIT 10
+                """,
+                (contact_id,),
+            ).fetchall()
+            reminders = [dict(r) for r in rem_rows]
+        except Exception:
+            reminders = []
+
+        feedbacks: list[dict[str, Any]] = []
+        try:
+            fb_rows = conn.execute(
+                """
+                SELECT id, lead_id, rating, sentiment, comment, created_at
+                FROM post_visit_feedback
+                WHERE contact_id = ?
+                ORDER BY id DESC
+                LIMIT 10
+                """,
+                (contact_id,),
+            ).fetchall()
+            feedbacks = [dict(r) for r in fb_rows]
+        except Exception:
+            feedbacks = []
+
+    is_placeholder = contact_profile.is_placeholder_name(
+        contact.get("display_name") or "",
+        contact.get("external_id") or "",
+        contact.get("platform") or "",
+    )
+
+    return {
+        "contact": contact,
+        "is_placeholder_name": is_placeholder,
+        "memory": ltm,
+        "leads": [dict(r) for r in lead_rows],
+        "reminders": reminders,
+        "feedback": feedbacks,
+        "message_stats": {
+            "total": int(msg_stats["total"] or 0) if msg_stats else 0,
+            "inbound": int(msg_stats["inbound"] or 0) if msg_stats else 0,
+            "outbound": int(msg_stats["outbound"] or 0) if msg_stats else 0,
+            "failed": int(msg_stats["failed"] or 0) if msg_stats else 0,
+        },
+    }
+
+
+async def get_wa_bridge_live_health(
+    db: Any,
+    settings: dict[str, str],
+    *,
+    probe_live: bool = True,
+) -> dict[str, Any]:
+    """Collect WhatsApp QR Bridge connection state, pending retry queue, and recent events."""
+    from app import whatsapp_qr_bridge
+
+    mode = (settings.get("whatsapp_provider") or settings.get("whatsapp_connection_mode") or "cloud_api").strip().lower()
+    bridge_url = (settings.get("whatsapp_qr_bridge_url") or "").strip()
+    bridge_secret = (settings.get("whatsapp_qr_bridge_secret") or "").strip()
+    configured = bool(bridge_url) and mode == "qr_bridge"
+
+    live_status: dict[str, Any] = {
+        "ok": False,
+        "connected": False,
+        "status": "not_configured" if not configured else "probe_skipped",
+        "phone": "",
+        "error": "",
+    }
+    if configured and probe_live:
+        try:
+            probe = await whatsapp_qr_bridge.get_qr_bridge_status(
+                bridge_url=bridge_url,
+                bridge_secret=bridge_secret,
+                timeout=3.5,
+            )
+            live_status = {
+                "ok": bool(probe.get("ok")),
+                "connected": bool(probe.get("connected")),
+                "status": str(probe.get("status") or ("connected" if probe.get("connected") else "disconnected")),
+                "phone": str(probe.get("phone") or probe.get("me") or ""),
+                "qr_ready": bool(probe.get("qr") or probe.get("qr_code")),
+                "error": str(probe.get("error") or ""),
+            }
+        except Exception as exc:
+            live_status = {
+                "ok": False,
+                "connected": False,
+                "status": "unreachable",
+                "phone": "",
+                "qr_ready": False,
+                "error": str(exc)[:200],
+            }
+
+    pending_wa_retries = 0
+    failed_wa_messages = 0
+    recent_events: list[dict[str, Any]] = []
+    with db.connect() as conn:
+        try:
+            row = conn.execute(
+                """
+                SELECT COUNT(*) AS cnt
+                FROM outbound_retry_tracker t
+                JOIN messages m ON m.id = t.message_id
+                JOIN contacts c ON c.id = m.contact_id
+                WHERE c.platform = 'whatsapp' AND t.status IN ('pending', 'retrying')
+                """
+            ).fetchone()
+            pending_wa_retries = int(row["cnt"] or 0) if row else 0
+        except Exception:
+            pending_wa_retries = 0
+
+        try:
+            row2 = conn.execute(
+                """
+                SELECT COUNT(*) AS cnt
+                FROM messages m
+                JOIN contacts c ON c.id = m.contact_id
+                WHERE c.platform = 'whatsapp' AND m.direction = 'outbound' AND m.status = 'failed'
+                """
+            ).fetchone()
+            failed_wa_messages = int(row2["cnt"] or 0) if row2 else 0
+        except Exception:
+            failed_wa_messages = 0
+
+        try:
+            ev_rows = conn.execute(
+                """
+                SELECT id, platform, event_type, status_code, summary, created_at
+                FROM webhook_logs
+                WHERE platform = 'whatsapp' OR event_type LIKE '%qr%' OR event_type LIKE '%wa%'
+                ORDER BY id DESC
+                LIMIT 8
+                """
+            ).fetchall()
+            recent_events = [dict(r) for r in ev_rows]
+        except Exception:
+            recent_events = []
+
+    if not configured:
+        health_state = "unconfigured"
+    elif not probe_live:
+        health_state = "probe_skipped"
+    elif live_status.get("connected"):
+        health_state = "healthy" if pending_wa_retries == 0 else "degraded"
+    elif live_status.get("ok"):
+        health_state = "disconnected"
+    else:
+        health_state = "unreachable"
+
+    return {
+        "mode": mode,
+        "bridge_configured": configured,
+        "bridge_url": bridge_url,
+        "health_state": health_state,
+        "live": live_status,
+        "queue": {
+            "pending_wa_retries": pending_wa_retries,
+            "failed_wa_messages": failed_wa_messages,
+        },
+        "recent_events": recent_events,
+    }
