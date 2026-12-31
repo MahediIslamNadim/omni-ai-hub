@@ -336,6 +336,340 @@ document.getElementById("copy-webhook-btn").addEventListener("click", async () =
   showToast("Webhook URL copied!");
 });
 
+// --- Meta One-Click OAuth Connect (Facebook Page + WhatsApp) ---
+let activeMetaOAuthSessionId = "";
+
+function initMetaOAuthRedirectDisplay() {
+  const el = document.getElementById("oauth-redirect-url-display");
+  if (el) {
+    el.textContent = `${window.location.origin}/api/meta/oauth/callback`;
+  }
+}
+initMetaOAuthRedirectDisplay();
+
+// --- Meta Compliance URLs & Live Messenger Diagnostics ---
+function initMetaComplianceUrls() {
+  const privacyEl = document.getElementById("privacy-url-display");
+  if (privacyEl) {
+    privacyEl.textContent = `${window.location.origin}/privacy`;
+  }
+  const deletionEl = document.getElementById("data-deletion-url-display");
+  if (deletionEl) {
+    deletionEl.textContent = `${window.location.origin}/data-deletion`;
+  }
+}
+initMetaComplianceUrls();
+
+const copyPrivacyUrlBtn = document.getElementById("copy-privacy-url-btn");
+if (copyPrivacyUrlBtn) {
+  copyPrivacyUrlBtn.addEventListener("click", async () => {
+    const url = document.getElementById("privacy-url-display")?.textContent || "";
+    if (url) {
+      await navigator.clipboard.writeText(url);
+      showToast("Privacy Policy URL copied!");
+    }
+  });
+}
+
+const copyDataDeletionUrlBtn = document.getElementById("copy-data-deletion-url-btn");
+if (copyDataDeletionUrlBtn) {
+  copyDataDeletionUrlBtn.addEventListener("click", async () => {
+    const url = document.getElementById("data-deletion-url-display")?.textContent || "";
+    if (url) {
+      await navigator.clipboard.writeText(url);
+      showToast("Data Deletion URL copied!");
+    }
+  });
+}
+
+const metaRunDiagBtn = document.getElementById("meta-run-diag-btn");
+if (metaRunDiagBtn) {
+  metaRunDiagBtn.addEventListener("click", async () => {
+    const out = document.getElementById("meta-diag-output");
+    if (!out) return;
+    metaRunDiagBtn.disabled = true;
+    out.classList.remove("hidden");
+    out.textContent = "Running live Meta diagnostics...";
+    try {
+      const data = await api("/api/meta/diagnostics?check_live=true");
+      const badgeColor = (s) => (s === "ok" ? "#10b981" : s === "warn" ? "#f59e0b" : "#ef4444");
+      const rows = (data.checks || [])
+        .map(
+          (c) =>
+            `<div style="margin:4px 0;"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${badgeColor(c.status)};margin-right:6px;"></span><strong>${escapeHtml(c.label)}:</strong> ${escapeHtml(c.detail)}</div>`
+        )
+        .join("");
+      out.innerHTML = `<div style="margin-bottom:4px;"><strong>Overall Status:</strong> ${escapeHtml(String(data.overall_status || "").toUpperCase())}</div>${rows}`;
+    } catch (err) {
+      out.textContent = `Diagnostics failed: ${err.message || err}`;
+    } finally {
+      metaRunDiagBtn.disabled = false;
+    }
+  });
+}
+
+const metaSubscribePageBtn = document.getElementById("meta-subscribe-page-btn");
+if (metaSubscribePageBtn) {
+  metaSubscribePageBtn.addEventListener("click", async () => {
+    metaSubscribePageBtn.disabled = true;
+    try {
+      const res = await api("/api/meta/messenger/subscribe", {
+        method: "POST",
+        body: JSON.stringify({ include_feed: false }),
+      });
+      if (res.ok) {
+        showToast("Facebook Page subscribed to Messenger webhooks!");
+      } else {
+        showToast(`Subscription failed: ${res.detail || "unknown error"}`, "error");
+      }
+      if (metaRunDiagBtn) metaRunDiagBtn.click();
+    } catch (err) {
+      showToast(`Subscription error: ${err.message || err}`, "error");
+    } finally {
+      metaSubscribePageBtn.disabled = false;
+    }
+  });
+}
+
+const copyOAuthRedirectBtn = document.getElementById("copy-oauth-redirect-btn");
+if (copyOAuthRedirectBtn) {
+  copyOAuthRedirectBtn.addEventListener("click", async () => {
+    const url = document.getElementById("oauth-redirect-url-display")?.textContent || "";
+    if (url) {
+      await navigator.clipboard.writeText(url);
+      showToast("OAuth Redirect URI copied!");
+    }
+  });
+}
+
+async function openMetaOAuthDiscovery(sessionId) {
+  try {
+    const data = await api(`/api/meta/oauth/session/${encodeURIComponent(sessionId)}`);
+    activeMetaOAuthSessionId = data.session_id;
+    const pageSel = document.getElementById("meta-oauth-page-select");
+    const waSel = document.getElementById("meta-oauth-wa-select");
+    const picker = document.getElementById("meta-oauth-picker");
+    if (!pageSel || !waSel || !picker) return;
+
+    pageSel.innerHTML = `<option value="">-- Skip Facebook Page --</option>` +
+      (data.pages || []).map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)} (${escapeHtml(p.id)})</option>`).join("");
+    if ((data.pages || []).length === 1) {
+      pageSel.value = data.pages[0].id;
+    }
+
+    waSel.innerHTML = `<option value="">-- Skip WhatsApp Number --</option>` +
+      (data.whatsapp_numbers || []).map((w) => {
+        const label = [w.verified_name || w.waba_name, w.display_phone_number, w.phone_number_id].filter(Boolean).join(" — ");
+        return `<option value="${escapeHtml(w.phone_number_id)}">${escapeHtml(label)}</option>`;
+      }).join("");
+    if ((data.whatsapp_numbers || []).length === 1) {
+      waSel.value = data.whatsapp_numbers[0].phone_number_id;
+    }
+
+    picker.classList.remove("hidden");
+    showToast(`Found ${(data.pages || []).length} Page(s) and ${(data.whatsapp_numbers || []).length} WhatsApp number(s).`);
+  } catch (err) {
+    showToast(err.message || "Failed to load Meta OAuth assets.");
+  }
+}
+
+const metaOAuthConnectBtn = document.getElementById("meta-oauth-connect-btn");
+if (metaOAuthConnectBtn) {
+  metaOAuthConnectBtn.addEventListener("click", async () => {
+    try {
+      const form = document.getElementById("meta-settings-form");
+      if (form) {
+        const appIdVal = (form.elements.namedItem("meta_app_id")?.value || "").trim();
+        const secretVal = (form.elements.namedItem("meta_app_secret")?.value || "").trim();
+        const partial = {};
+        if (appIdVal) partial.meta_app_id = appIdVal;
+        if (secretVal) partial.meta_app_secret = secretVal;
+        if (Object.keys(partial).length > 0) {
+          await api("/api/settings", { method: "PUT", body: JSON.stringify(partial) });
+        }
+      }
+      const res = await api("/api/meta/oauth/start");
+      const popup = window.open(
+        res.auth_url,
+        "meta_oauth_popup",
+        "width=640,height=740,menubar=no,toolbar=no,status=no"
+      );
+      if (!popup) {
+        window.location.href = res.auth_url;
+      }
+    } catch (err) {
+      showToast(err.message || "Could not start Meta OAuth.");
+    }
+  });
+}
+
+window.addEventListener("message", (event) => {
+  if (event.origin !== window.location.origin || !event.data) return;
+  if (event.data.type === "meta_oauth_complete" && event.data.session_id) {
+    openMetaOAuthDiscovery(event.data.session_id);
+  } else if (event.data.type === "meta_oauth_error") {
+    showToast(`Meta OAuth failed: ${event.data.error || "Unknown error"}`);
+  }
+});
+
+const metaOAuthCancelBtn = document.getElementById("meta-oauth-cancel-btn");
+if (metaOAuthCancelBtn) {
+  metaOAuthCancelBtn.addEventListener("click", () => {
+    activeMetaOAuthSessionId = "";
+    document.getElementById("meta-oauth-picker")?.classList.add("hidden");
+  });
+}
+
+const metaOAuthApplyBtn = document.getElementById("meta-oauth-apply-btn");
+if (metaOAuthApplyBtn) {
+  metaOAuthApplyBtn.addEventListener("click", async () => {
+    if (!activeMetaOAuthSessionId) {
+      showToast("No active Meta OAuth session.");
+      return;
+    }
+    const pageId = document.getElementById("meta-oauth-page-select")?.value || "";
+    const waPhoneId = document.getElementById("meta-oauth-wa-select")?.value || "";
+    const subscribe = document.getElementById("meta-oauth-subscribe-chk")?.checked !== false;
+    try {
+      const res = await api("/api/meta/oauth/connect", {
+        method: "POST",
+        body: JSON.stringify({
+          session_id: activeMetaOAuthSessionId,
+          page_id: pageId,
+          whatsapp_phone_number_id: waPhoneId,
+          subscribe_webhooks: subscribe,
+        }),
+      });
+      activeMetaOAuthSessionId = "";
+      document.getElementById("meta-oauth-picker")?.classList.add("hidden");
+      await loadSettings();
+      const parts = [];
+      if (res.connected_page) parts.push(`Page: ${res.connected_page.name}`);
+      if (res.connected_whatsapp) parts.push(`WhatsApp: ${res.connected_whatsapp.display_phone_number || res.connected_whatsapp.phone_number_id}`);
+      showToast(`Connected! ${parts.join(" | ")}`);
+    } catch (err) {
+      showToast(err.message || "Failed to connect selected Meta assets.");
+    }
+  });
+}
+
+// Resume OAuth discovery if redirected back in the same tab
+const _oauthUrlParams = new URLSearchParams(window.location.search);
+if (_oauthUrlParams.get("meta_oauth_session")) {
+  const _sid = _oauthUrlParams.get("meta_oauth_session");
+  window.history.replaceState({}, document.title, window.location.pathname);
+  setTimeout(() => openMetaOAuthDiscovery(_sid), 600);
+}
+
+// WA_QR_WEB_UI_JS_START
+let _waQrPollTimer = null;
+
+async function refreshWhatsAppQRStatus(silent = false) {
+  const statusEl = document.getElementById("wa-qr-status-text");
+  const badgeEl = document.getElementById("wa-qr-badge");
+  const wrapEl = document.getElementById("wa-qr-image-wrap");
+  const imgEl = document.getElementById("wa-qr-image");
+  const providerSel = document.getElementById("whatsapp-provider-select");
+  if (!statusEl) return;
+  if (!silent) {
+    statusEl.textContent = "Checking local WhatsApp QR bridge...";
+  }
+  try {
+    const res = await api("/api/whatsapp-qr/status");
+    if (providerSel && res.provider) {
+      providerSel.value = res.provider;
+    }
+    if (!res.reachable) {
+      if (badgeEl) badgeEl.textContent = "Offline";
+      statusEl.textContent = `Bridge offline: ${res.error || "Run bash scripts/setup_wa_qr.sh"}`;
+      wrapEl?.classList.add("hidden");
+      return;
+    }
+    if (res.connected) {
+      if (badgeEl) badgeEl.textContent = "Connected";
+      statusEl.textContent = `Connected to phone: ${res.phone || "Linked"} (AI + Calls active)`;
+      wrapEl?.classList.add("hidden");
+      stopWhatsAppQRPolling();
+    } else if (res.qr_data_url) {
+      if (badgeEl) badgeEl.textContent = "Scan QR";
+      statusEl.textContent = "Scan this QR code from WhatsApp -> Linked Devices";
+      if (imgEl && imgEl.src !== res.qr_data_url) imgEl.src = res.qr_data_url;
+      wrapEl?.classList.remove("hidden");
+    } else {
+      if (badgeEl) badgeEl.textContent = res.status || "Starting";
+      statusEl.textContent = `Bridge status: ${res.status || "initializing"} (auto-refreshing...)`;
+      wrapEl?.classList.add("hidden");
+    }
+  } catch (err) {
+    if (badgeEl) badgeEl.textContent = "Error";
+    statusEl.textContent = err.message || "Could not fetch QR bridge status.";
+    wrapEl?.classList.add("hidden");
+  }
+}
+
+function startWhatsAppQRPolling() {
+  refreshWhatsAppQRStatus(false);
+  if (_waQrPollTimer) return;
+  _waQrPollTimer = setInterval(() => {
+    const channelsTab = document.getElementById("tab-channels");
+    if (channelsTab && channelsTab.classList.contains("active")) {
+      refreshWhatsAppQRStatus(true);
+    } else {
+      stopWhatsAppQRPolling();
+    }
+  }, 4000);
+}
+
+function stopWhatsAppQRPolling() {
+  if (_waQrPollTimer) {
+    clearInterval(_waQrPollTimer);
+    _waQrPollTimer = null;
+  }
+}
+
+const waQrRefreshBtn = document.getElementById("wa-qr-refresh-btn");
+if (waQrRefreshBtn) {
+  waQrRefreshBtn.addEventListener("click", () => startWhatsAppQRPolling());
+}
+
+const waQrLogoutBtn = document.getElementById("wa-qr-logout-btn");
+if (waQrLogoutBtn) {
+  waQrLogoutBtn.addEventListener("click", async () => {
+    try {
+      await api("/api/whatsapp-qr/logout", { method: "POST" });
+      showToast("WhatsApp phone disconnected. Generating new QR code...");
+      setTimeout(() => startWhatsAppQRPolling(), 1500);
+    } catch (err) {
+      showToast(err.message || "Failed to disconnect WhatsApp bridge.");
+    }
+  });
+}
+
+const waProviderSelect = document.getElementById("whatsapp-provider-select");
+if (waProviderSelect) {
+  waProviderSelect.addEventListener("change", async () => {
+    try {
+      await api("/api/settings", {
+        method: "PUT",
+        body: JSON.stringify({ whatsapp_provider: waProviderSelect.value }),
+      });
+      showToast(`WhatsApp engine switched to ${waProviderSelect.value === "qr_bridge" ? "QR Bridge" : "Cloud API"}.`);
+    } catch (_) {}
+    if (waProviderSelect.value === "qr_bridge") {
+      startWhatsAppQRPolling();
+    }
+  });
+}
+
+// Auto-load & live-poll QR code whenever the Channels tab is opened
+document.addEventListener("click", (ev) => {
+  const tabBtn = ev.target?.closest?.('[data-tab="channels"]');
+  if (tabBtn) {
+    setTimeout(() => startWhatsAppQRPolling(), 250);
+  }
+});
+// WA_QR_WEB_UI_JS_END
+
 document.getElementById("rotate-verify-btn").addEventListener("click", async () => {
   const res = await api("/api/settings/rotate-verify-token", { method: "POST" });
   document.getElementById("meta-verify-token").value = res.meta_verify_token;
@@ -798,6 +1132,12 @@ async function loadThread(contactId) {
     })
     .join("");
   msgBox.scrollTop = msgBox.scrollHeight;
+  const renameBar = document.getElementById("contact-rename-bar");
+  if (renameBar) renameBar.classList.add("hidden");
+  const dossierPanel = document.getElementById("thread-dossier-panel");
+  if (dossierPanel && !dossierPanel.classList.contains("hidden")) {
+    loadContactDossier(contactId);
+  }
 }
 
 document.getElementById("thread-handoff-btn").addEventListener("click", async () => {
@@ -1919,3 +2259,107 @@ if (loadClinicPresetBtn) {
     }
   });
 }
+
+
+// --- v2.23.0: Manual Contact Rename & Live Customer Memory/Lead Dossier ---
+async function loadContactDossier(contactId) {
+  const bodyEl = document.getElementById("thread-dossier-body");
+  const syncBtn = document.getElementById("dossier-sync-fb-btn");
+  if (!bodyEl || !contactId) return;
+  bodyEl.innerHTML = '<div class="muted small">Loading customer dossier...</div>';
+  try {
+    const data = await api(`/api/intelligence/contacts/${contactId}/dossier`);
+    const mem = data.memory || {};
+    const leads = data.leads || [];
+    const feedback = data.feedback || [];
+    const stats = data.message_stats || {};
+    if (syncBtn) {
+      if (data.contact && data.contact.platform === "messenger" && data.is_placeholder_name) {
+        syncBtn.classList.remove("hidden");
+      } else {
+        syncBtn.classList.add("hidden");
+      }
+    }
+    const facts = (mem.facts || mem.key_facts || []).slice(0, 5);
+    const prices = (mem.quoted_prices || []).slice(0, 5);
+    const memHtml = [
+      mem.preferred_language ? `<div class="dossier-item"><strong>Language:</strong> ${esc(mem.preferred_language)}</div>` : "",
+      prices.length ? `<div class="dossier-item"><strong>Quoted Prices:</strong> ${esc(prices.join(", "))}</div>` : "",
+      facts.length ? facts.map((f) => `<div class="dossier-item">&bull; ${esc(f)}</div>`).join("") : '<div class="muted small">No long-term facts recorded yet.</div>',
+    ].join("");
+    const leadsHtml = leads.length
+      ? leads.slice(0, 4).map((l) => `<div class="dossier-item"><strong>${esc(l.lead_type || "lead")}</strong> (${esc(l.status || "new")}) ${l.phone ? `&middot; ${esc(l.phone)}` : ""}<br/><span class="muted">${esc((l.notes || l.product || "").slice(0, 90))}</span></div>`).join("")
+      : '<div class="muted small">No appointments or leads captured yet.</div>';
+    const fbHtml = feedback.length
+      ? feedback.slice(0, 3).map((fb) => `<div class="dossier-item"><strong>${esc(fb.rating || "-")}/5</strong> (${esc(fb.sentiment || "neutral")}) — ${esc((fb.comment || "").slice(0, 80))}</div>`).join("")
+      : `<div class="muted small">Messages: ${esc(stats.total || 0)} total (${esc(stats.inbound || 0)} in / ${esc(stats.outbound || 0)} out)</div>`;
+    bodyEl.innerHTML = `
+      <div class="dossier-grid">
+        <div class="dossier-card"><h4>Long-Term Memory</h4>${memHtml}</div>
+        <div class="dossier-card"><h4>Leads &amp; Appointments (${leads.length})</h4>${leadsHtml}</div>
+        <div class="dossier-card"><h4>Feedback &amp; Activity</h4>${fbHtml}</div>
+      </div>`;
+  } catch (err) {
+    bodyEl.innerHTML = `<div class="muted small">Could not load dossier: ${esc(err.message || "Error")}</div>`;
+  }
+}
+
+document.getElementById("thread-rename-btn")?.addEventListener("click", () => {
+  if (!state.selectedContact) return;
+  const bar = document.getElementById("contact-rename-bar");
+  const input = document.getElementById("contact-rename-input");
+  if (!bar || !input) return;
+  input.value = state.selectedContact.display_name || "";
+  bar.classList.remove("hidden");
+  input.focus();
+});
+
+document.getElementById("cancel-contact-rename-btn")?.addEventListener("click", () => {
+  document.getElementById("contact-rename-bar")?.classList.add("hidden");
+});
+
+document.getElementById("save-contact-rename-btn")?.addEventListener("click", async () => {
+  if (!state.selectedContact) return;
+  const input = document.getElementById("contact-rename-input");
+  const nextName = (input?.value || "").trim();
+  if (!nextName) return;
+  try {
+    const updated = await api(`/api/contacts/${state.selectedContact.id}/name`, {
+      method: "PATCH",
+      body: JSON.stringify({ display_name: nextName }),
+    });
+    state.selectedContact = updated;
+    document.getElementById("thread-name").textContent = updated.display_name || updated.external_id;
+    document.getElementById("contact-rename-bar")?.classList.add("hidden");
+    await loadContacts();
+    if (typeof showToast === "function") showToast("Customer name updated.");
+  } catch (err) {
+    if (typeof showToast === "function") showToast(err.message || "Rename failed.", "error");
+  }
+});
+
+document.getElementById("thread-dossier-btn")?.addEventListener("click", () => {
+  if (!state.selectedContact) return;
+  const panel = document.getElementById("thread-dossier-panel");
+  if (!panel) return;
+  const willShow = panel.classList.contains("hidden");
+  panel.classList.toggle("hidden");
+  if (willShow) loadContactDossier(state.selectedContact.id);
+});
+
+document.getElementById("dossier-refresh-btn")?.addEventListener("click", () => {
+  if (state.selectedContact) loadContactDossier(state.selectedContact.id);
+});
+
+document.getElementById("dossier-sync-fb-btn")?.addEventListener("click", async () => {
+  if (!state.selectedContact) return;
+  try {
+    await api("/api/intelligence/contacts/refresh-fb-names", { method: "POST" });
+    await loadContacts();
+    await loadThread(state.selectedContact.id);
+    await loadContactDossier(state.selectedContact.id);
+    if (typeof showToast === "function") showToast("Facebook customer names synced.");
+  } catch (err) {
+    if (typeof showToast === "function") showToast(err.message || "Sync failed.", "error");
+  }
+});
