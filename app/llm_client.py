@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from . import kb_retriever, prompt_shield, reply_cache, security
+from . import kb_retriever, prompt_shield, quota_guard, reply_cache, security
 from .model_registry import llm_circuit_breaker
 
 logger = logging.getLogger("omni_ai_hub.llm")
@@ -763,6 +763,24 @@ async def generate_ai_reply(
         elif cache_enabled:
             reply_cache.faq_reply_cache.record_bypass(cache_reason)
 
+        budget_decision = quota_guard.daily_quota_guard.check_budget(settings)
+        if not budget_decision.allowed:
+            quota_guard.daily_quota_guard.record_blocked(budget_decision.reason)
+            logger.warning("Daily LLM quota budget exceeded: %s", budget_decision.reason)
+            latency_ms = int((time.perf_counter() - started) * 1000)
+            return LLMResult(
+                reply_text=budget_decision.fallback_reply,
+                tokens_used=0,
+                latency_ms=latency_ms,
+                matched_kb_titles=[item["title"] for item in relevant_kb],
+                provider_used="quota_guard",
+                model_used="budget_cap",
+                fallback_reason=budget_decision.reason[:240],
+                route_used="quota_guard",
+                transcript=transcript_text,
+                cache_hit=False,
+            )
+
         failure_reasons: list[str] = []
         if stt_fallback_note:
             failure_reasons.append(stt_fallback_note)
@@ -799,6 +817,9 @@ async def generate_ai_reply(
                 llm_circuit_breaker.record_success(cand_url, cand_model)
                 latency_ms = int((time.perf_counter() - started) * 1000)
                 used_provider = "fallback" if (not is_first or bool(stt_fallback_note)) else provider_tag
+                quota_guard.daily_quota_guard.record_usage(
+                    tokens_used, provider=used_provider, model=cand_model
+                )
                 matched_titles = [item["title"] for item in relevant_kb]
                 if cache_allowed and cache_key:
                     reply_cache.faq_reply_cache.put(
