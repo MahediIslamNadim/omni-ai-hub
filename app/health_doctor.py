@@ -16,7 +16,7 @@ import httpx
 
 from app import __version__
 from app.config import BASE_DIR, COOKIE_SECURE, SECRET_FILE
-from app import backup_manager, db_maintenance, handoff, kb_auditor, llm_telemetry, log_shield, model_registry, prompt_shield, quota_guard, reply_cache, reply_guardrail, security, vps_hardening, webhook_telemetry
+from app import backup_manager, db_maintenance, handoff, kb_auditor, lead_sla_audit, llm_telemetry, log_shield, model_registry, prompt_shield, quota_guard, reply_cache, reply_guardrail, security, vps_hardening, webhook_telemetry
 from app.database import Database, utc_now
 
 
@@ -921,6 +921,30 @@ def run_production_doctor(
                 "warn",
                 f"Unable to audit 24h webhook traffic ({type(exc).__name__}).",
                 "Run 'venv/bin/python scripts/vps_webhook_audit.py' to inspect webhook logs.",
+            )
+        )
+
+    try:
+        lead_audit = lead_sla_audit.audit_lead_pipeline(db)
+        checks.append(
+            _check(
+                "lead_pipeline_health",
+                "operations",
+                "Lead & Order Pipeline SLA Health",
+                lead_audit["status"],
+                lead_audit["detail"],
+                lead_audit["fix_hint"],
+            )
+        )
+    except Exception as exc:
+        checks.append(
+            _check(
+                "lead_pipeline_health",
+                "operations",
+                "Lead & Order Pipeline SLA Health",
+                "warn",
+                f"Unable to audit Lead/Order pipeline SLA ({type(exc).__name__}).",
+                "Run 'venv/bin/python scripts/vps_lead_audit.py' to inspect captured leads.",
             )
         )
 
