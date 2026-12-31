@@ -1,11 +1,11 @@
-"""Customer Intelligence, Knowledge-Gap Remediation & Self-Learning Control Panel Router (v2.15).
+"""Customer Intelligence, Knowledge-Gap Remediation & Broadcast Studio Router (v2.16).
 
 Exposes REST APIs and a standalone Premium SaaS Web UI (/intelligence) for:
   - Per-contact long-term memory dossiers & Hot/Warm/Cold lead scoring
   - Self-learned Admin Q&A patterns & communication style profile
   - Scheduled autonomous follow-ups
   - Automated Knowledge-Gap listing, on-demand scanning, and 1-click promotion to KB
-  - Safe Segmented Broadcast & Patient Announcement preview/dispatch/history
+  - Interactive Targeted Broadcast Studio (Dry-Run Preview, Safe Dispatch & History)
   - Live Ops & Intelligence KPI summary synced with Light & Midnight Obsidian Dark mode
 """
 
@@ -426,6 +426,7 @@ def create_intelligence_router(
       background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
       padding: 20px; box-shadow: var(--shadow);
     }}
+    .card + .card {{ margin-top: 18px; }}
     .card-head {{
       display: flex; justify-content: space-between; align-items: center; gap: 10px;
       margin-bottom: 14px; flex-wrap: wrap;
@@ -453,12 +454,22 @@ def create_intelligence_router(
       display: none; flex-direction: column; gap: 8px;
     }}
     .gap-form.open {{ display: flex; }}
-    .gap-form input, .gap-form textarea {{
+    .field-input, .gap-form input, .gap-form textarea {{
       width: 100%; background: var(--surface); color: var(--text);
       border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
       font: inherit; font-size: .86rem;
     }}
-    .gap-form textarea {{ min-height: 76px; resize: vertical; }}
+    .gap-form textarea, textarea.field-input {{ min-height: 76px; resize: vertical; }}
+    .bc-grid {{ display: grid; grid-template-columns: 1.2fr 1fr 110px; gap: 10px; margin-bottom: 10px; }}
+    @media (max-width: 760px) {{ .bc-grid {{ grid-template-columns: 1fr; }} }}
+    .bc-checks {{ display: flex; gap: 16px; flex-wrap: wrap; font-size: .82rem; color: var(--muted); margin: 8px 0 10px; }}
+    .bc-checks label {{ display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }}
+    .preview-box {{
+      margin-top: 12px; padding: 12px 14px; border-radius: 10px;
+      border: 1px dashed var(--accent); background: var(--accent-soft);
+      font-size: .84rem; display: none;
+    }}
+    .preview-box.open {{ display: block; }}
     .row-actions {{ display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 8px; }}
     .empty {{ color: var(--muted); font-size: .88rem; padding: 10px 0; }}
     #toast {{
@@ -474,7 +485,7 @@ def create_intelligence_router(
     <div class="brand">
       <span class="brand-dot"></span>
       <h1>OmniAI Hub v2.0 — Intelligence & Knowledge Hub ({biz})</h1>
-      <span class="pill">v2.15</span>
+      <span class="pill">v2.16</span>
     </div>
     <div class="header-actions">
       <button id="theme-toggle-btn" class="btn-ghost" type="button" onclick="toggleTheme()">Theme</button>
@@ -512,6 +523,40 @@ def create_intelligence_router(
         <button class="btn" type="button" onclick="scanGaps()">Scan Unanswered Chats Now</button>
       </div>
       <div id="gap-list" class="empty">Loading open knowledge gaps...</div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Targeted Broadcast Studio <span class="pill pill-ok">Opt-Out & Quiet-Hours Safe</span></h2>
+      </div>
+      <div class="bc-grid">
+        <input id="bc-title" class="field-input" type="text" placeholder="Campaign title (e.g. শুক্রবার ক্লিনিক সময়সূচী)" />
+        <select id="bc-segment" class="field-input" onchange="toggleCustomTag()">
+          <option value="confirmed_leads">Confirmed Appointments / Leads</option>
+          <option value="new_leads">New Leads</option>
+          <option value="completed_leads">Completed Patients / Orders</option>
+          <option value="whatsapp">All WhatsApp Contacts</option>
+          <option value="messenger">All Messenger Contacts</option>
+          <option value="all_active">All Active Contacts</option>
+          <option value="custom_tag">Custom CRM Tag (tag:...)</option>
+        </select>
+        <input id="bc-max" class="field-input" type="number" min="1" max="200" value="50" title="Max recipients (1-200)" />
+      </div>
+      <input id="bc-custom-tag" class="field-input" type="text" placeholder="Enter CRM tag name (e.g. vip)" style="display:none; margin-bottom:10px;" />
+      <textarea id="bc-msg" class="field-input" placeholder="Announcement message... Use {{name}} to personalize (e.g. আসসালামু আলাইকুম {{name}}, শুক্রবার বিকাল ৩টায় কাটখাল সেন্টার খোলা থাকবে।)"></textarea>
+      <div class="bc-checks">
+        <label><input id="bc-inc-paused" type="checkbox" /> Include AI-paused contacts</label>
+        <label><input id="bc-ignore-quiet" type="checkbox" /> Override quiet night hours</label>
+      </div>
+      <div class="row-actions">
+        <button class="btn-ghost" type="button" onclick="previewBroadcast()">Dry-Run Preview</button>
+        <button class="btn-ok" type="button" onclick="sendBroadcast()">Send Targeted Broadcast</button>
+      </div>
+      <div id="bc-preview-box" class="preview-box"></div>
+      <div style="margin-top:16px;">
+        <div class="kpi-label" style="margin-bottom:8px;">Recent Broadcast Campaigns</div>
+        <div id="bc-history" class="empty">Loading recent campaigns...</div>
+      </div>
     </section>
 
     <div class="grid-2">
@@ -558,10 +603,77 @@ def create_intelligence_router(
       const form = document.getElementById('gap-form-' + id);
       if (form) form.classList.toggle('open');
     }}
+    function toggleCustomTag() {{
+      const sel = document.getElementById('bc-segment').value;
+      document.getElementById('bc-custom-tag').style.display = sel === 'custom_tag' ? 'block' : 'none';
+    }}
+    function resolveSegment() {{
+      const sel = document.getElementById('bc-segment').value;
+      if (sel === 'custom_tag') {{
+        const tag = document.getElementById('bc-custom-tag').value.trim();
+        return tag ? 'tag:' + tag : '';
+      }}
+      return sel;
+    }}
+    async function previewBroadcast() {{
+      const segment = resolveSegment();
+      const message_template = document.getElementById('bc-msg').value.trim();
+      const include_paused = document.getElementById('bc-inc-paused').checked;
+      const max_recipients = parseInt(document.getElementById('bc-max').value || '50', 10);
+      if (!segment || message_template.length < 3) {{
+        showToast('Select a valid segment and write a message first.');
+        return;
+      }}
+      const r = await fetch('/api/intelligence/broadcasts/preview', {{
+        method: 'POST',
+        headers: {{ 'Content-Type': 'application/json' }},
+        body: JSON.stringify({{ segment, message_template, include_paused, max_recipients }})
+      }});
+      const box = document.getElementById('bc-preview-box');
+      if (!r.ok) {{
+        const err = await r.json().catch(() => ({{}}));
+        showToast(err.detail || 'Preview failed (Admin required).');
+        return;
+      }}
+      const d = await r.json();
+      const samples = (d.samples || []).map(s => `<div>• <b>${{esc(s.display_name || 'Customer')}}</b> (${{esc(s.platform)}}): ${{esc(s.rendered_message)}}</div>`).join('');
+      box.innerHTML = `
+        <div><b>Matched:</b> ${{d.matched_count}} · <b>Skipped Opt-Out:</b> ${{d.skipped_opt_out}} · <b>Skipped Paused:</b> ${{d.skipped_paused}}${{d.quiet_hours_active ? ' · <b>Quiet Night Hours Active</b>' : ''}}</div>
+        ${{samples ? '<div style="margin-top:6px;">' + samples + '</div>' : '<div style="margin-top:6px;">No eligible contacts matched this segment.</div>'}}
+      `;
+      box.classList.add('open');
+    }}
+    async function sendBroadcast() {{
+      const title = document.getElementById('bc-title').value.trim();
+      const segment = resolveSegment();
+      const message_template = document.getElementById('bc-msg').value.trim();
+      const include_paused = document.getElementById('bc-inc-paused').checked;
+      const ignore_quiet_hours = document.getElementById('bc-ignore-quiet').checked;
+      const max_recipients = parseInt(document.getElementById('bc-max').value || '50', 10);
+      if (title.length < 2 || !segment || message_template.length < 3) {{
+        showToast('Enter campaign title, segment, and message before sending.');
+        return;
+      }}
+      if (!confirm(`Send broadcast "${{title}}" to segment "${{segment}}" (cap ${{max_recipients}})?`)) return;
+      const r = await fetch('/api/intelligence/broadcasts', {{
+        method: 'POST',
+        headers: {{ 'Content-Type': 'application/json' }},
+        body: JSON.stringify({{ title, segment, message_template, include_paused, max_recipients, ignore_quiet_hours }})
+      }});
+      if (r.ok) {{
+        const j = await r.json();
+        showToast(`Broadcast #${{j.campaign_id}} [${{j.status}}]: sent=${{j.sent_count}}, failed=${{j.failed_count}}`);
+        loadAll();
+      }} else {{
+        const err = await r.json().catch(() => ({{}}));
+        showToast(err.detail || 'Broadcast failed.');
+      }}
+    }}
     async function loadAll() {{
-      const [opsRes, gapRes, qaRes, fupRes] = await Promise.all([
+      const [opsRes, gapRes, bcRes, qaRes, fupRes] = await Promise.all([
         fetch('/api/intelligence/ops-summary'),
         fetch('/api/intelligence/knowledge-gaps'),
+        fetch('/api/intelligence/broadcasts'),
         fetch('/api/intelligence/learned-qa'),
         fetch('/api/intelligence/followups')
       ]);
@@ -606,6 +718,23 @@ def create_intelligence_router(
                   <button class="btn-ghost" type="button" onclick="toggleGapEditor(${{g.id}})">Cancel</button>
                 </div>
               </div>
+            </div>`).join('');
+        }}
+      }}
+      if (bcRes.ok) {{
+        const data = await bcRes.json();
+        const items = data.campaigns || [];
+        const el = document.getElementById('bc-history');
+        if (!items.length) {{
+          el.innerHTML = '<div class="empty">No broadcast campaigns sent yet. Use Dry-Run Preview above to test your audience.</div>';
+        }} else {{
+          el.innerHTML = items.slice(0, 8).map(c => `
+            <div class="item">
+              <div class="meta">
+                <span><b>#${{c.id}} ${{esc(c.title)}}</b> · Segment: ${{esc(c.segment)}} · Status: <b>${{esc(c.status)}}</b></span>
+                <span>Sent: ${{c.sent_count}} / Matched: ${{c.total_matched}} · Failed: ${{c.failed_count}} · Skipped: ${{c.skipped_count}}</span>
+              </div>
+              <div class="item-a">${{esc(c.message_template)}}</div>
             </div>`).join('');
         }}
       }}
