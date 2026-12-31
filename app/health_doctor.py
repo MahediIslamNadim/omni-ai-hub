@@ -16,7 +16,7 @@ import httpx
 
 from app import __version__
 from app.config import COOKIE_SECURE, SECRET_FILE
-from app import model_registry, prompt_shield
+from app import model_registry, prompt_shield, reply_cache
 from app.database import Database, utc_now
 
 
@@ -451,6 +451,34 @@ def run_production_doctor(
                 "warn",
                 "Knowledge Base is empty (0 entries).",
                 "Add services, prices, and FAQs under Knowledge Base or load the Clinic Preset.",
+            )
+        )
+
+    cache_enabled = (settings.get("reply_cache_enabled") or "true").strip().lower() != "false"
+    cache_snap = reply_cache.faq_reply_cache.snapshot()
+    if cache_enabled:
+        checks.append(
+            _check(
+                "faq_reply_cache",
+                "ai",
+                "Smart FAQ Reply Cache",
+                "ok",
+                (
+                    f"Active ({cache_snap['active_entries']}/{cache_snap['max_entries']} entries, "
+                    f"{cache_snap['hits']} hits, {cache_snap['hit_rate_pct']}% hit rate, "
+                    f"{cache_snap['tokens_saved']} API tokens saved)."
+                ),
+            )
+        )
+    else:
+        checks.append(
+            _check(
+                "faq_reply_cache",
+                "ai",
+                "Smart FAQ Reply Cache",
+                "warn",
+                "Smart FAQ Reply Cache is disabled (reply_cache_enabled=false).",
+                "Re-enable Smart FAQ Reply Cache to save LLM API quota on repetitive customer questions.",
             )
         )
 
