@@ -47,6 +47,85 @@ Self-hosted, Docker-free (`venv` + `systemd` + `Nginx`) production web applicati
 - **Automated Daily SQLite Backups & Dashboard Download:** WAL-safe online snapshots (`sqlite3.Connection.backup()` + `.db.gz` compression, configurable retention pruning) runnable from the **Team & Backups** dashboard tab with 1-click download, plus automated Ubuntu `systemd` daily timer (`omni-ai-hub-backup.timer` at `03:00`).
 - **WhatsApp Quota Guard:** Tracks monthly WhatsApp service replies against Meta's 1,000 free monthly service replies tier (with optional hard cap).
 
+## Local Ubuntu Run Guide (PC / Laptop / Local VM — No Docker)
+
+Run OmniAI Hub locally on Ubuntu without Nginx, domain, or SSL:
+
+1. **Install system prerequisites:**
+   ```bash
+   sudo apt update && sudo apt install -y git python3 python3-venv python3-pip
+   ```
+
+2. **Clone the repository and create a Python virtual environment:**
+   ```bash
+   git clone https://github.com/MahediIslamNadim/omni-ai-hub.git ~/omni-ai-hub
+   cd ~/omni-ai-hub
+   python3 -m venv venv
+   venv/bin/pip install --upgrade pip
+   venv/bin/pip install -r requirements.txt
+   ```
+
+3. **Start the local server (HTTP mode — `OMNI_COOKIE_SECURE=false`):**
+   ```bash
+   OMNI_COOKIE_SECURE=false venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8080 --workers 1 --reload
+   ```
+   > **Tip (LAN Access):** To open from your phone or another PC on the same Wi-Fi, replace `--host 127.0.0.1` with `--host 0.0.0.0`.
+   > **Important:** Always keep `--workers 1` so per-contact in-memory message debouncing and WebSockets stay consistent.
+
+4. **Open in your browser:**
+   - Main Dashboard: `http://127.0.0.1:8080`
+   - Intelligence & Prompt Rollback Hub: `http://127.0.0.1:8080/intelligence`
+   - WhatsApp QR Link Page: `http://127.0.0.1:8080/whatsapp-qr`
+
+5. **Optional — Run WhatsApp QR Bridge locally (Node.js 18+):**
+   ```bash
+   cd ~/omni-ai-hub/wa_qr_bridge
+   npm install
+   node server.js
+   ```
+
+6. **Optional — Run autonomous follow-ups & watchdogs manually:**
+   ```bash
+   cd ~/omni-ai-hub
+   venv/bin/python scripts/run_v2_automations.py
+   ```
+
+## Update Guide (Production VPS & Local Ubuntu)
+
+SQLite schema migrations run automatically on startup, so updating is safe and preserves your database (`data/omni_ai_hub.db`), `.env`, and `data/.instance_secret`.
+
+### Option A: Production Ubuntu VPS (`systemd` Service)
+Run this full safe update sequence on your VPS:
+```bash
+cd ~/omni-ai-hub
+git pull origin main
+venv/bin/pip install -r requirements.txt
+venv/bin/pytest -q
+sudo systemctl restart omni-ai-hub
+sudo systemctl status omni-ai-hub --no-pager
+```
+
+**Quick 1-Line VPS Update:**
+```bash
+cd ~/omni-ai-hub && git pull origin main && venv/bin/pip install -r requirements.txt && sudo systemctl restart omni-ai-hub
+```
+
+If you also run the **WhatsApp QR Bridge** or **Automation Timer**, restart/verify them after major updates:
+```bash
+sudo systemctl restart omni-wa-qr-bridge 2>/dev/null || true
+sudo systemctl status omni-ai-hub-followup.timer --no-pager 2>/dev/null || true
+```
+
+### Option B: Local Ubuntu Machine
+1. Stop the running `uvicorn` process with `Ctrl + C`.
+2. Pull the latest code, sync dependencies, and restart:
+   ```bash
+   cd ~/omni-ai-hub
+   git pull origin main
+   venv/bin/pip install -r requirements.txt
+   OMNI_COOKIE_SECURE=false venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8080 --workers 1 --reload
+   ```
+
 ## Ubuntu VPS Deployment (No Docker)
 
 1. **Clone the repository** onto your Ubuntu VPS:
