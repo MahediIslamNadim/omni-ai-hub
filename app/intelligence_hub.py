@@ -32,6 +32,7 @@ from app import (
     followup_engine,
     knowledge_gaps,
     ops_queues,
+    prompt_versions,
     retry_queue,
 )
 
@@ -83,6 +84,10 @@ class ClinicScheduleUpdatePayload(BaseModel):
 class ConfigBundleImportPayload(BaseModel):
     bundle: dict[str, Any]
     mode: str = Field(default="merge", pattern="^(merge|replace_kb)$")
+
+
+class PromptSnapshotPayload(BaseModel):
+    label: str = Field(default="", max_length=120)
 
 
 def create_intelligence_router(
@@ -496,15 +501,82 @@ def create_intelligence_router(
     ) -> dict[str, Any]:
         actor = str(admin.get("username") or "admin")
         try:
+            prev_settings = repo.get_all_settings(masked=False)
             summary = config_portability.import_safe_bundle(
                 repo,
                 payload.bundle,
                 mode=payload.mode,
                 actor=actor,
             )
+            prompt_versions.capture_if_changed(
+                repo,
+                prev_settings,
+                repo.get_all_settings(masked=False),
+                source="bundle_import",
+                actor=actor,
+                label="JSON Bundle Import",
+            )
             return {"ok": True, **summary}
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
+
+    @router.get("/api/intelligence/prompt-versions")
+    def list_prompt_versions_api(
+        limit: int = Query(default=25, ge=1, le=100),
+        _user: dict = Depends(require_auth),
+    ) -> dict[str, Any]:
+        return prompt_versions.list_prompt_versions(repo, limit=limit)
+
+    @router.post("/api/intelligence/prompt-versions")
+    def create_prompt_snapshot_api(
+        payload: PromptSnapshotPayload,
+        admin: dict = Depends(require_admin),
+    ) -> dict[str, Any]:
+        settings = repo.get_all_settings(masked=False)
+        snap = prompt_versions.capture_prompt_version(
+            repo,
+            system_prompt=str(settings.get("system_prompt") or ""),
+            ai_fallback_message=str(settings.get("ai_fallback_message") or ""),
+            label=payload.label.strip() or "Manual checkpoint",
+            source="manual",
+            actor=str(admin.get("username") or "admin"),
+            deduplicate=False,
+        )
+        return {"ok": True, "version": snap}
+
+    @router.get("/api/intelligence/prompt-versions/{version_id}/diff")
+    def diff_prompt_version_api(
+        version_id: int,
+        _user: dict = Depends(require_auth),
+    ) -> dict[str, Any]:
+        try:
+            return prompt_versions.diff_prompt_version(repo, version_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+
+    @router.post("/api/intelligence/prompt-versions/{version_id}/rollback")
+    def rollback_prompt_version_api(
+        version_id: int,
+        admin: dict = Depends(require_admin),
+    ) -> dict[str, Any]:
+        try:
+            res = prompt_versions.rollback_to_version(
+                repo,
+                version_id,
+                actor=str(admin.get("username") or "admin"),
+            )
+            return {"ok": True, **res}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+
+    @router.delete("/api/intelligence/prompt-versions/{version_id}")
+    def delete_prompt_version_api(
+        version_id: int,
+        _admin: dict = Depends(require_admin),
+    ) -> dict[str, Any]:
+        if not prompt_versions.delete_prompt_version(repo, version_id):
+            raise HTTPException(status_code=404, detail="Prompt version not found.")
+        return {"ok": True, "deleted_id": version_id}
 
     @router.post("/api/intelligence/broadcasts/preview")
     def preview_broadcast(
@@ -800,7 +872,7 @@ def create_intelligence_router(
     <div class="brand">
       <span class="brand-dot"></span>
       <h1>OmniAI Hub v2.0 — Intelligence & Knowledge Hub ({biz})</h1>
-      <span class="pill">v2.24</span>
+      <span class="pill">v2.25</span>
     </div>
     <div class="header-actions">
       <div id="intel-accent-picker" class="accent-picker" role="group" aria-label="Accent Colour">
@@ -985,6 +1057,18 @@ def create_intelligence_router(
         </div>
       </section>
     </div>
+
+    <section class="card" data-intel-group="broadcast overview">
+      <div class="card-head">
+        <h2>AI Prompt Version History &amp; 1-Click Rollback <span id="prompt-ver-badge" class="pill">Loading...</span></h2>
+        <div class="header-actions">
+          <input id="prompt-snap-label" class="field-input" type="text" placeholder="Checkpoint label (e.g. Before Eid offer)" style="width:230px; padding:6px 10px;" />
+          <button class="btn" type="button" onclick="savePromptSnapshot()">Save Snapshot</button>
+        </div>
+      </div>
+      <div id="prompt-ver-diff-box" class="preview-box" style="white-space:pre-wrap; font-family:monospace; font-size:.78rem;"></div>
+      <div id="prompt-ver-list" class="empty">Loading prompt version history...</div>
+    </section>
 
     <div class="grid-2" data-intel-group="queues">
       <section class="card">
@@ -1621,10 +1705,98 @@ def create_intelligence_router(
       }}
     }}
 
+    async function loadPromptVersions() {{
+      const box = document.getElementById('prompt-ver-list');
+      const badge = document.getElementById('prompt-ver-badge');
+      if (!box) return;
+      try {{
+        const r = await fetch('/api/intelligence/prompt-versions?limit=20');
+        if (!r.ok) throw new Error('Failed');
+        const data = await r.json();
+        const list = data.versions || [];
+        if (badge) badge.textContent = `${{data.total_versions || 0}} saved · ${{data.active_char_count || 0}} chars`;
+        if (!list.length) {{
+          box.innerHTML = '<div class="empty">No prompt snapshots yet. Click Save Snapshot or edit your System Prompt to start versioning.</div>';
+          return;
+        }}
+        box.innerHTML = list.slice(0, 10).map(v => `
+          <div class="item">
+            <div class="meta">
+              <span><b>#${{v.id}} ${{esc(v.label)}}</b> · ${{esc(v.source)}} by ${{esc(v.actor)}} · ${{v.char_count}} chars</span>
+              <span>${{v.is_active ? '<span class="pill pill-ok">ACTIVE</span> ' : ''}}${{esc(v.created_at)}}</span>
+            </div>
+            <div class="item-a">${{esc(v.preview || '(empty prompt)')}}</div>
+            <div class="row-actions">
+              <button class="btn-ghost" type="button" onclick="inspectPromptDiff(${{v.id}})">Diff vs Active</button>
+              ${{!v.is_active ? `<button class="btn-ok" type="button" onclick="rollbackPromptVersion(${{v.id}})">Restore Version</button>` : ''}}
+              <button class="btn-del" type="button" onclick="deletePromptVersion(${{v.id}})">Delete</button>
+            </div>
+          </div>`).join('');
+      }} catch (e) {{
+        box.innerHTML = '<div class="empty">Could not load prompt version history.</div>';
+      }}
+    }}
+
+    async function savePromptSnapshot() {{
+      const input = document.getElementById('prompt-snap-label');
+      const label = (input?.value || '').trim();
+      const r = await fetch('/api/intelligence/prompt-versions', {{
+        method: 'POST',
+        headers: {{ 'Content-Type': 'application/json' }},
+        body: JSON.stringify({{ label }})
+      }});
+      if (r.ok) {{
+        if (input) input.value = '';
+        showToast('Prompt checkpoint saved.');
+        loadPromptVersions();
+      }} else {{
+        const err = await r.json().catch(() => ({{}}));
+        showToast(err.detail || 'Admin permission required to save snapshot.');
+      }}
+    }}
+
+    async function inspectPromptDiff(versionId) {{
+      const box = document.getElementById('prompt-ver-diff-box');
+      if (!box) return;
+      const r = await fetch('/api/intelligence/prompt-versions/' + versionId + '/diff');
+      if (!r.ok) {{ showToast('Could not load diff.'); return; }}
+      const d = await r.json();
+      box.textContent = d.identical
+        ? `Version #${{d.version_id}} ("${{d.label}}") is identical to the active System Prompt.`
+        : `Diff vs Active (+${{d.added_lines}} / -${{d.removed_lines}} lines):\n${{d.unified_diff}}`;
+      box.classList.add('open');
+    }}
+
+    async function rollbackPromptVersion(versionId) {{
+      if (!confirm(`Restore System Prompt from version #${{versionId}}?`)) return;
+      const r = await fetch('/api/intelligence/prompt-versions/' + versionId + '/rollback', {{ method: 'POST' }});
+      if (r.ok) {{
+        const j = await r.json();
+        showToast(`Restored System Prompt from #${{j.restored_from_id}} (new #${{j.new_version_id}}).`);
+        loadPromptVersions();
+        loadAll();
+      }} else {{
+        const err = await r.json().catch(() => ({{}}));
+        showToast(err.detail || 'Admin permission required to rollback.');
+      }}
+    }}
+
+    async function deletePromptVersion(versionId) {{
+      const r = await fetch('/api/intelligence/prompt-versions/' + versionId, {{ method: 'DELETE' }});
+      if (r.ok) {{
+        showToast(`Prompt snapshot #${{versionId}} deleted.`);
+        loadPromptVersions();
+      }} else {{
+        const err = await r.json().catch(() => ({{}}));
+        showToast(err.detail || 'Admin permission required.');
+      }}
+    }}
+
     syncThemeBtn();
     loadAll();
     loadClinicSchedule();
     loadWaBridgeHealth();
+    loadPromptVersions();
   </script>
 </body>
 </html>"""
