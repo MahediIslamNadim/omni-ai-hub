@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import sqlite3
+import time
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -306,3 +307,84 @@ def delete_backup(backup_dir: Path | str, filename: str) -> bool:
         return False
     target.unlink(missing_ok=True)
     return True
+
+
+def check_backup_freshness(
+    db_path: Path | str,
+    backup_dir: Path | str | None = None,
+    *,
+    max_age_hours: float = 26.0,
+    verify_latest: bool = True,
+    now_ts: float | None = None,
+) -> dict[str, Any]:
+    """Audit whether a fresh, integrity-verified SQLite backup exists for production recovery."""
+    src_path = Path(db_path).resolve()
+    dest_dir = Path(backup_dir).resolve() if backup_dir else get_backup_dir(src_path)
+    backups = list_backups(dest_dir)
+    if not backups:
+        return {
+            "status": "warn",
+            "reason": "no_backups",
+            "count": 0,
+            "latest": None,
+            "age_hours": None,
+            "verified": False,
+            "integrity": "",
+            "detail": "No SQLite backups found on disk.",
+        }
+
+    latest = backups[0]
+    latest_path = resolve_backup_file(dest_dir, latest["filename"])
+    now = time.time() if now_ts is None else float(now_ts)
+    mtime = latest_path.stat().st_mtime if latest_path and latest_path.exists() else now
+    age_hours = max(0.0, round((now - mtime) / 3600.0, 2))
+
+    verified = False
+    integrity = "skipped"
+    if verify_latest:
+        v_res = verify_backup(dest_dir, latest["filename"])
+        verified = bool(v_res.get("valid"))
+        integrity = str(v_res.get("integrity") or "")
+        if not verified:
+            return {
+                "status": "fail",
+                "reason": "corrupt_latest",
+                "count": len(backups),
+                "latest": latest,
+                "age_hours": age_hours,
+                "verified": False,
+                "integrity": integrity,
+                "detail": f"Latest backup '{latest['filename']}' failed integrity verification ({integrity}).",
+            }
+
+    if age_hours > float(max_age_hours):
+        return {
+            "status": "warn",
+            "reason": "stale_backup",
+            "count": len(backups),
+            "latest": latest,
+            "age_hours": age_hours,
+            "verified": verified,
+            "integrity": integrity,
+            "detail": (
+                f"Latest backup '{latest['filename']}' is {age_hours:.1f}h old "
+                f"(threshold: {max_age_hours:.0f}h; {len(backups)} snapshot(s) total)."
+            ),
+        }
+
+    size_kb = round(latest["size_bytes"] / 1024, 1)
+    return {
+        "status": "ok",
+        "reason": "fresh_and_verified" if verify_latest else "fresh",
+        "count": len(backups),
+        "latest": latest,
+        "age_hours": age_hours,
+        "verified": verified,
+        "integrity": integrity,
+        "detail": (
+            f"{len(backups)} backup(s) available; latest '{latest['filename']}' "
+            f"({size_kb} KB, {age_hours:.1f}h old) integrity verified."
+            if verify_latest
+            else f"{len(backups)} backup(s) available; latest '{latest['filename']}' ({size_kb} KB, {age_hours:.1f}h old)."
+        ),
+    }
