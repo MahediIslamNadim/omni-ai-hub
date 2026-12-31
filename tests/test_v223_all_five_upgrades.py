@@ -33,7 +33,7 @@ def _make_client(tmp_path: Path) -> tuple[TestClient, Database]:
 
 
 def test_v223_version_bump() -> None:
-    assert __version__ == "2.23.0"
+    assert tuple(int(p) for p in __version__.split(".")) >= (2, 23, 0)
 
 
 def test_feature1_manual_rename_and_auto_enrich_on_inbox_open(

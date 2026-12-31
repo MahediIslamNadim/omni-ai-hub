@@ -120,3 +120,10 @@ venv/bin/pytest -v
 - **WhatsApp QR Bridge Live Health & Queue Monitor**: `GET /api/intelligence/wa-bridge/health` and live health/queue card in `/intelligence` showing connection status, phone number, pending retries, failed messages, and recent bridge events.
 - **Safe KB & Settings JSON Export / Import**: `app/config_portability.py` (`GET /api/intelligence/export/bundle`, `POST /api/intelligence/import/bundle` with `merge` & `replace_kb` modes) strictly stripping all API keys, tokens, and secrets.
 - **Production Router Mount Fix**: Mounted `create_intelligence_router(...)` directly in `app/main.py` so `/intelligence` and all `/api/intelligence/*` routes work live in production (`260 passed` in `pytest`).
+
+### v2.24.0 — UI Design, Adaptive Colour Engine & Mobile-First UX Overhaul
+- **Adaptive Light Sidebar & Warm Pearl Palette**: Light Mode now pairs a clean Pearl/White sidebar with a Warm Pearl (`#f7f9f8`) canvas, while Midnight Obsidian Dark Mode preserves the deep `#070b14` cockpit.
+- **4-Preset Accent Colour Engine**: Switch instantly between **Clinical Emerald**, **Ocean Blue**, **Royal Indigo**, and **Warm Graphite** via the topbar swatch picker (`#accent-picker`), `Ctrl+K` Command Palette, or `/intelligence` header—persisted in `localStorage` (`omni_ui_accent`).
+- **Unified Inbox Visual Polish**: Deterministic **Contact Initial Avatars** with WhatsApp/Messenger corner status dots, 3-way distinct chat bubbles (**Customer** vs **AI** vs **Admin** with micro-badges), and 1-click Inbox Quick Filter pills (`All`, `AI Paused`, `WhatsApp`, `Messenger`).
+- **Tabbed `/intelligence` Control Center**: Organizes all Intelligence Hub panels into 4 clean tabs (**Overview & Health**, **Clinic & Slots**, **Queues & Feedback**, **Broadcast & Backup**, plus **All Panels**) with Bengali-optimized typography.
+- **Mobile Bottom Navigation & Micro-Polish**: Fixed mobile bottom navigation bar (`#mobile-bottom-nav`), full-width mobile chat view with `← Back` button, live pulsing online status dot, and skeleton shimmer loader classes.

@@ -574,15 +574,16 @@ def create_intelligence_router(
   </script>
   <style>
     :root {{
-      --bg: #f4f6fb;
+      --bg: #f7f9f8;
       --surface: #ffffff;
-      --surface-soft: #f8fafc;
-      --glass: rgba(255, 255, 255, 0.84);
-      --border: #e2e8f0;
+      --surface-soft: #f1f5f4;
+      --surface-2: #f1f5f4;
+      --glass: rgba(255, 255, 255, 0.86);
+      --border: #e2e8e6;
       --text: #0f172a;
       --muted: #64748b;
-      --accent: #2563eb;
-      --accent-soft: rgba(37, 99, 235, 0.12);
+      --accent: #059669;
+      --accent-soft: rgba(5, 150, 105, 0.13);
       --success: #059669;
       --success-soft: rgba(5, 150, 105, 0.12);
       --warn: #d97706;
@@ -592,15 +593,16 @@ def create_intelligence_router(
       --shadow: 0 10px 28px -12px rgba(15, 23, 42, 0.12);
     }}
     html[data-theme="dark"] {{
-      --bg: #0b1120;
-      --surface: #111827;
-      --surface-soft: #172033;
-      --glass: rgba(17, 24, 39, 0.82);
+      --bg: #070b14;
+      --surface: #0f172a;
+      --surface-soft: #162033;
+      --surface-2: #162033;
+      --glass: rgba(15, 23, 42, 0.84);
       --border: #233046;
       --text: #f1f5f9;
       --muted: #94a3b8;
-      --accent: #3b82f6;
-      --accent-soft: rgba(59, 130, 246, 0.18);
+      --accent: #10b981;
+      --accent-soft: rgba(16, 185, 129, 0.18);
       --success: #10b981;
       --success-soft: rgba(16, 185, 129, 0.18);
       --warn: #f59e0b;
@@ -612,7 +614,7 @@ def create_intelligence_router(
     * {{ box-sizing: border-box; }}
     body {{
       margin: 0;
-      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Hind Siliguri", "Noto Sans Bengali", "SolaimanLipi", "Kalpurush", "Nirmala UI", sans-serif;
       background: var(--bg);
       color: var(--text);
       line-height: 1.5;
@@ -746,6 +748,51 @@ def create_intelligence_router(
       border-left: 4px solid var(--accent); border-radius: 10px; padding: 11px 16px;
       box-shadow: var(--shadow); font-size: .86rem; font-weight: 600; display: none;
     }}
+
+    html[data-accent="emerald"] {{ --accent: #059669; --accent-soft: rgba(5, 150, 105, 0.13); }}
+    html[data-accent="ocean"] {{ --accent: #0284c7; --accent-soft: rgba(2, 132, 199, 0.13); }}
+    html[data-accent="indigo"] {{ --accent: #4f46e5; --accent-soft: rgba(79, 70, 229, 0.13); }}
+    html[data-accent="graphite"] {{ --accent: #475569; --accent-soft: rgba(71, 85, 105, 0.14); }}
+    html[data-theme="dark"][data-accent="emerald"] {{ --accent: #10b981; --accent-soft: rgba(16, 185, 129, 0.18); }}
+    html[data-theme="dark"][data-accent="ocean"] {{ --accent: #38bdf8; --accent-soft: rgba(56, 189, 248, 0.18); }}
+    html[data-theme="dark"][data-accent="indigo"] {{ --accent: #818cf8; --accent-soft: rgba(129, 140, 248, 0.18); }}
+    html[data-theme="dark"][data-accent="graphite"] {{ --accent: #94a3b8; --accent-soft: rgba(148, 163, 184, 0.18); }}
+    .accent-picker {{
+      display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px;
+      border-radius: 999px; border: 1px solid var(--border); background: var(--surface-soft);
+    }}
+    .accent-swatch {{
+      width: 14px; height: 14px; border-radius: 999px; border: 2px solid transparent;
+      padding: 0; cursor: pointer; transition: transform .14s ease;
+    }}
+    .accent-swatch:hover {{ transform: scale(1.18); }}
+    .accent-swatch.active {{ border-color: var(--surface); box-shadow: 0 0 0 2px var(--text); }}
+    .accent-swatch[data-accent="emerald"] {{ background: #059669; }}
+    .accent-swatch[data-accent="ocean"] {{ background: #0284c7; }}
+    .accent-swatch[data-accent="indigo"] {{ background: #4f46e5; }}
+    .accent-swatch[data-accent="graphite"] {{ background: #475569; }}
+    .intel-tabs {{
+      display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 18px;
+      padding: 6px; border-radius: 14px; background: var(--surface);
+      border: 1px solid var(--border); box-shadow: var(--shadow);
+    }}
+    .intel-tab-btn {{
+      border: 1px solid transparent; background: transparent; color: var(--muted);
+      border-radius: 10px; padding: 8px 14px; font-size: .84rem; font-weight: 700;
+      cursor: pointer; transition: all .15s ease; font-family: inherit;
+    }}
+    .intel-tab-btn:hover {{ color: var(--text); background: var(--surface-soft); }}
+    .intel-tab-btn.active {{
+      background: var(--accent); color: #ffffff;
+      box-shadow: 0 4px 12px -4px var(--accent-soft);
+    }}
+    .intel-hidden {{ display: none !important; }}
+    @keyframes intelPulse {{
+      0% {{ box-shadow: 0 0 0 0 var(--accent-soft); }}
+      70% {{ box-shadow: 0 0 0 7px rgba(5, 150, 105, 0); }}
+      100% {{ box-shadow: 0 0 0 0 rgba(5, 150, 105, 0); }}
+    }}
+    .brand-dot {{ background: var(--accent); animation: intelPulse 2.4s infinite; }}
   </style>
 </head>
 <body>
@@ -753,9 +800,15 @@ def create_intelligence_router(
     <div class="brand">
       <span class="brand-dot"></span>
       <h1>OmniAI Hub v2.0 — Intelligence & Knowledge Hub ({biz})</h1>
-      <span class="pill">v2.22</span>
+      <span class="pill">v2.24</span>
     </div>
     <div class="header-actions">
+      <div id="intel-accent-picker" class="accent-picker" role="group" aria-label="Accent Colour">
+        <button type="button" class="accent-swatch active" data-accent="emerald" onclick="setAccent('emerald')" title="Clinical Emerald"></button>
+        <button type="button" class="accent-swatch" data-accent="ocean" onclick="setAccent('ocean')" title="Ocean Blue"></button>
+        <button type="button" class="accent-swatch" data-accent="indigo" onclick="setAccent('indigo')" title="Royal Indigo"></button>
+        <button type="button" class="accent-swatch" data-accent="graphite" onclick="setAccent('graphite')" title="Warm Graphite"></button>
+      </div>
       <button id="refresh-fb-btn" class="btn-ghost" type="button" onclick="refreshFbNames()">Sync FB Names</button>
       <button id="theme-toggle-btn" class="btn-ghost" type="button" onclick="toggleTheme()">Theme</button>
       <a class="back" href="/">&larr; Back to Dashboard</a>
@@ -786,7 +839,15 @@ def create_intelligence_router(
       </div>
     </section>
 
-    <section class="card">
+    <nav id="intel-tabs" class="intel-tabs" role="tablist" aria-label="Intelligence Hub Sections">
+      <button type="button" class="intel-tab-btn active" data-tab="overview" onclick="setIntelTab('overview')">Overview &amp; Health</button>
+      <button type="button" class="intel-tab-btn" data-tab="clinic" onclick="setIntelTab('clinic')">Clinic &amp; Slots</button>
+      <button type="button" class="intel-tab-btn" data-tab="queues" onclick="setIntelTab('queues')">Queues &amp; Feedback</button>
+      <button type="button" class="intel-tab-btn" data-tab="broadcast" onclick="setIntelTab('broadcast')">Broadcast &amp; Backup</button>
+      <button type="button" class="intel-tab-btn" data-tab="all" onclick="setIntelTab('all')">All Panels</button>
+    </nav>
+
+    <section class="card" data-intel-group="overview">
       <div class="card-head">
         <h2>Autonomous Engines Health <span id="auto-health-badge" class="pill">Loading...</span></h2>
         <div class="header-actions">
@@ -797,7 +858,7 @@ def create_intelligence_router(
       <div id="auto-health-grid" class="engine-grid"><div class="empty">Loading automation telemetry...</div></div>
     </section>
 
-    <section class="card">
+    <section class="card" data-intel-group="clinic">
       <div class="card-head">
         <h2>Clinic Appointment Roster & Pre-Visit Reminders <span id="appt-roster-badge" class="pill">Loading...</span></h2>
         <button class="btn" type="button" onclick="runAppointmentReminders()">Run Pre-Visit Reminders Now</button>
@@ -805,7 +866,7 @@ def create_intelligence_router(
       <div id="appt-roster-list" class="empty">Loading active clinic appointments...</div>
     </section>
 
-    <div class="grid-2">
+    <div class="grid-2" data-intel-group="queues">
       <section class="card">
         <div class="card-head">
           <h2>Human-Takeover SLA Queue <span id="sla-queue-badge" class="pill">Loading...</span></h2>
@@ -821,7 +882,7 @@ def create_intelligence_router(
       </section>
     </div>
 
-    <div class="grid-2">
+    <div class="grid-2" data-intel-group="queues">
       <section class="card">
         <div class="card-head">
           <h2>Failed-Outbound Delivery Recovery <span id="retry-queue-badge" class="pill">Loading...</span></h2>
@@ -837,7 +898,7 @@ def create_intelligence_router(
       </section>
     </div>
 
-    <section class="card">
+    <section class="card" data-intel-group="queues">
       <div class="card-head">
         <h2>Knowledge-Gap Remediation Queue <span id="gap-badge" class="pill pill-warn">Loading...</span></h2>
         <button class="btn" type="button" onclick="scanGaps()">Scan Unanswered Chats Now</button>
@@ -845,7 +906,7 @@ def create_intelligence_router(
       <div id="gap-list" class="empty">Loading open knowledge gaps...</div>
     </section>
 
-    <section class="card">
+    <section class="card" data-intel-group="broadcast">
       <div class="card-head">
         <h2>Targeted Broadcast Studio <span class="pill pill-ok">Opt-Out & Quiet-Hours Safe</span></h2>
       </div>
@@ -879,7 +940,7 @@ def create_intelligence_router(
       </div>
     </section>
 
-    <div class="grid-2">
+    <div class="grid-2" data-intel-group="clinic">
       <section class="card">
         <div class="card-head">
           <h2>Clinic Holiday &amp; Daily Slot Guard <span id="schedule-next-open" class="pill">Loading...</span></h2>
@@ -902,7 +963,7 @@ def create_intelligence_router(
         </div>
       </section>
 
-      <section class="card">
+      <section class="card" data-intel-group="overview broadcast">
         <div class="card-head">
           <h2>WhatsApp QR Bridge &amp; Queue <span id="wa-bridge-badge" class="pill">Checking...</span></h2>
           <button class="btn" type="button" onclick="loadWaBridgeHealth()">Check Live</button>
@@ -925,7 +986,7 @@ def create_intelligence_router(
       </section>
     </div>
 
-    <div class="grid-2">
+    <div class="grid-2" data-intel-group="queues">
       <section class="card">
         <div class="card-head">
           <h2>Self-Learned Admin Q&A Bank <span id="style-badge" class="pill">Loading...</span></h2>
@@ -967,6 +1028,37 @@ def create_intelligence_router(
       try {{ localStorage.setItem('omni_ui_theme', next); }} catch (e) {{}}
       syncThemeBtn();
     }}
+    function setAccent(accent) {{
+      const valid = ['emerald', 'ocean', 'indigo', 'graphite'];
+      const chosen = valid.includes(accent) ? accent : 'emerald';
+      document.documentElement.setAttribute('data-accent', chosen);
+      try {{ localStorage.setItem('omni_ui_accent', chosen); }} catch (e) {{}}
+      document.querySelectorAll('#intel-accent-picker .accent-swatch').forEach(sw => {{
+        sw.classList.toggle('active', sw.getAttribute('data-accent') === chosen);
+      }});
+    }}
+    function setIntelTab(tab) {{
+      const chosen = tab || 'overview';
+      try {{ localStorage.setItem('omni_intel_tab', chosen); }} catch (e) {{}}
+      document.querySelectorAll('#intel-tabs .intel-tab-btn').forEach(btn => {{
+        btn.classList.toggle('active', btn.getAttribute('data-tab') === chosen);
+      }});
+      document.querySelectorAll('[data-intel-group]').forEach(el => {{
+        const groups = (el.getAttribute('data-intel-group') || '').split(/\\s+/);
+        const show = chosen === 'all' || groups.includes(chosen);
+        el.classList.toggle('intel-hidden', !show);
+      }});
+    }}
+    (function initIntelUiPrefs() {{
+      try {{
+        setAccent(localStorage.getItem('omni_ui_accent') || 'emerald');
+        setIntelTab(localStorage.getItem('omni_intel_tab') || 'overview');
+      }} catch (e) {{
+        setAccent('emerald');
+        setIntelTab('overview');
+      }}
+    }})();
+
     async function toggleEngine(engineId, nextEnabled) {{
       const r = await fetch('/api/intelligence/automations/' + encodeURIComponent(engineId) + '/toggle', {{
         method: 'PATCH',
