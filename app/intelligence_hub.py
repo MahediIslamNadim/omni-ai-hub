@@ -1,4 +1,4 @@
-"""Customer Intelligence, Knowledge-Gap Remediation & Broadcast Studio Router (v2.16).
+"""Customer Intelligence, Automation Health, Knowledge-Gap & Broadcast Studio Router (v2.17).
 
 Exposes REST APIs and a standalone Premium SaaS Web UI (/intelligence) for:
   - Per-contact long-term memory dossiers & Hot/Warm/Cold lead scoring
@@ -6,6 +6,7 @@ Exposes REST APIs and a standalone Premium SaaS Web UI (/intelligence) for:
   - Scheduled autonomous follow-ups
   - Automated Knowledge-Gap listing, on-demand scanning, and 1-click promotion to KB
   - Interactive Targeted Broadcast Studio (Dry-Run Preview, Safe Dispatch & History)
+  - Unified Automation Health Grid across all 9 v2.x autonomous background engines
   - Live Ops & Intelligence KPI summary synced with Light & Midnight Obsidian Dark mode
 """
 
@@ -18,7 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
-from app import adaptive_memory, broadcast_engine, followup_engine, knowledge_gaps
+from app import adaptive_memory, automation_status, broadcast_engine, followup_engine, knowledge_gaps
 
 
 class MemoryPatchPayload(BaseModel):
@@ -52,7 +53,7 @@ def create_intelligence_router(
     require_auth: Callable[..., Any],
     require_admin: Callable[..., Any],
 ) -> APIRouter:
-    """Create the Intelligence, Knowledge-Gap, Broadcast & Memory Control Panel router."""
+    """Create the Intelligence, Automation Health, Knowledge-Gap & Broadcast Control Panel router."""
     router = APIRouter(tags=["intelligence-v2"])
 
     @router.get("/api/intelligence/contacts/{contact_id}/dossier")
@@ -259,6 +260,10 @@ def create_intelligence_router(
             "kb_enabled_count": kb_enabled_count,
         }
 
+    @router.get("/api/intelligence/automations/health")
+    def get_automations_health(_user: dict = Depends(require_auth)) -> dict[str, Any]:
+        return automation_status.collect_automation_health(repo)
+
     @router.post("/api/intelligence/broadcasts/preview")
     def preview_broadcast(
         payload: BroadcastPreviewPayload,
@@ -400,6 +405,7 @@ def create_intelligence_router(
     }}
     .pill-warn {{ background: var(--warn-soft); color: var(--warn); }}
     .pill-ok {{ background: var(--success-soft); color: var(--success); }}
+    .pill-muted {{ background: var(--surface-soft); color: var(--muted); border: 1px solid var(--border); }}
     .header-actions {{ display: flex; align-items: center; gap: 10px; }}
     a.back, .btn-ghost {{
       color: var(--text); background: var(--surface-soft); border: 1px solid var(--border);
@@ -420,6 +426,17 @@ def create_intelligence_router(
     .kpi-label {{ font-size: .76rem; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }}
     .kpi-val {{ font-size: 1.65rem; font-weight: 800; margin-top: 4px; letter-spacing: -0.02em; }}
     .kpi-sub {{ font-size: .78rem; color: var(--muted); margin-top: 2px; }}
+    .engine-grid {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }}
+    @media (max-width: 960px) {{ .engine-grid {{ grid-template-columns: repeat(2, 1fr); }} }}
+    @media (max-width: 600px) {{ .engine-grid {{ grid-template-columns: 1fr; }} }}
+    .engine-tile {{
+      border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px;
+      background: var(--surface-soft); display: flex; flex-direction: column; gap: 4px;
+    }}
+    .engine-top {{ display: flex; justify-content: space-between; align-items: center; gap: 8px; }}
+    .engine-name {{ font-size: .86rem; font-weight: 700; }}
+    .engine-metric {{ font-size: .82rem; font-weight: 600; color: var(--accent); }}
+    .engine-detail {{ font-size: .76rem; color: var(--muted); }}
     .grid-2 {{ display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-top: 18px; }}
     @media (max-width: 900px) {{ .grid-2 {{ grid-template-columns: 1fr; }} }}
     .card {{
@@ -485,7 +502,7 @@ def create_intelligence_router(
     <div class="brand">
       <span class="brand-dot"></span>
       <h1>OmniAI Hub v2.0 — Intelligence & Knowledge Hub ({biz})</h1>
-      <span class="pill">v2.16</span>
+      <span class="pill">v2.17</span>
     </div>
     <div class="header-actions">
       <button id="theme-toggle-btn" class="btn-ghost" type="button" onclick="toggleTheme()">Theme</button>
@@ -515,6 +532,14 @@ def create_intelligence_router(
         <div class="kpi-val" id="kpi-qa">—</div>
         <div class="kpi-sub" id="kpi-kb">Enabled KB entries: —</div>
       </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Autonomous Engines Health <span id="auto-health-badge" class="pill">Loading...</span></h2>
+        <button class="btn-ghost" type="button" onclick="loadAll()">Refresh Telemetry</button>
+      </div>
+      <div id="auto-health-grid" class="engine-grid"><div class="empty">Loading automation telemetry...</div></div>
     </section>
 
     <section class="card">
@@ -670,8 +695,9 @@ def create_intelligence_router(
       }}
     }}
     async function loadAll() {{
-      const [opsRes, gapRes, bcRes, qaRes, fupRes] = await Promise.all([
+      const [opsRes, healthRes, gapRes, bcRes, qaRes, fupRes] = await Promise.all([
         fetch('/api/intelligence/ops-summary'),
+        fetch('/api/intelligence/automations/health'),
         fetch('/api/intelligence/knowledge-gaps'),
         fetch('/api/intelligence/broadcasts'),
         fetch('/api/intelligence/learned-qa'),
@@ -686,6 +712,26 @@ def create_intelligence_router(
         document.getElementById('kpi-leads').textContent = 'Active leads: ' + ops.open_leads;
         document.getElementById('kpi-qa').textContent = ops.learned_qa_count;
         document.getElementById('kpi-kb').textContent = 'Enabled KB entries: ' + ops.kb_enabled_count;
+      }}
+      if (healthRes.ok) {{
+        const h = await healthRes.json();
+        const badge = document.getElementById('auto-health-badge');
+        const sum = h.summary || {{}};
+        badge.textContent = `${{sum.enabled_engines || 0}}/${{sum.total_engines || 0}} active · ${{(h.overall_status || 'healthy').toUpperCase()}}`;
+        badge.className = h.overall_status === 'healthy' ? 'pill pill-ok' : (h.overall_status === 'attention' ? 'pill pill-warn' : 'pill pill-muted');
+        const grid = document.getElementById('auto-health-grid');
+        grid.innerHTML = (h.engines || []).map(e => {{
+          const cls = e.status === 'healthy' ? 'pill pill-ok' : (e.status === 'attention' ? 'pill pill-warn' : 'pill pill-muted');
+          return `
+            <div class="engine-tile">
+              <div class="engine-top">
+                <span class="engine-name">${{esc(e.name)}}</span>
+                <span class="${{cls}}">${{esc(e.status)}}</span>
+              </div>
+              <div class="engine-metric">${{esc(e.metric_label)}}</div>
+              <div class="engine-detail">${{esc(e.detail)}}</div>
+            </div>`;
+        }}).join('');
       }}
       if (gapRes.ok) {{
         const data = await gapRes.json();

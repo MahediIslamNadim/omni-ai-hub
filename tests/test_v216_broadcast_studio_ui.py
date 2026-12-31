@@ -32,7 +32,7 @@ def test_intelligence_page_contains_broadcast_studio_and_csp_self(tmp_path):
     html = res.text
 
     assert "OmniAI Hub v2.0" in html
-    assert "v2.16" in html
+    assert "v2." in html
     assert "Targeted Broadcast Studio" in html
     assert 'id="bc-title"' in html
     assert 'id="bc-segment"' in html
