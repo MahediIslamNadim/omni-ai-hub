@@ -32,6 +32,7 @@ from app import (
     followup_engine,
     knowledge_gaps,
     ops_queues,
+    health_doctor,
     prompt_versions,
     retry_queue,
 )
@@ -578,6 +579,16 @@ def create_intelligence_router(
             raise HTTPException(status_code=404, detail="Prompt version not found.")
         return {"ok": True, "deleted_id": version_id}
 
+    @router.get("/api/intelligence/doctor")
+    def production_health_doctor_api(
+        probe_bridge: bool = True,
+        _user: dict = Depends(require_auth),
+    ) -> dict[str, Any]:
+        return health_doctor.run_production_doctor(
+            repo,
+            probe_bridge=probe_bridge,
+        )
+
     @router.post("/api/intelligence/broadcasts/preview")
     def preview_broadcast(
         payload: BroadcastPreviewPayload,
@@ -630,7 +641,8 @@ def create_intelligence_router(
 <html lang="en" data-theme="light">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#059669" />
   <title>Intelligence & Knowledge Hub — {biz}</title>
   <script>
     (function() {{
@@ -804,6 +816,16 @@ def create_intelligence_router(
     .gap-form textarea, textarea.field-input {{ min-height: 76px; resize: vertical; }}
     .bc-grid {{ display: grid; grid-template-columns: 1.2fr 1fr 110px; gap: 10px; margin-bottom: 10px; }}
     @media (max-width: 760px) {{ .bc-grid {{ grid-template-columns: 1fr; }} }}
+    @media (max-width: 760px) {{
+      html, body {{ max-width: 100%; overflow-x: clip; }}
+      .wrap, .container, main {{ padding: 12px !important; max-width: 100% !important; }}
+      header, .topbar, .hub-header {{ flex-direction: column !important; align-items: stretch !important; gap: 10px !important; }}
+      .header-actions, .hub-actions, .tab-bar, .hub-tabs {{ display: flex !important; flex-wrap: nowrap !important; overflow-x: auto !important; -webkit-overflow-scrolling: touch; gap: 6px !important; padding-bottom: 4px; }}
+      .header-actions > *, .hub-actions > *, .tab-btn {{ flex-shrink: 0 !important; white-space: nowrap !important; }}
+      .card {{ padding: 14px !important; overflow-x: auto; -webkit-overflow-scrolling: touch; }}
+      table {{ display: block; overflow-x: auto; -webkit-overflow-scrolling: touch; max-width: 100%; }}
+      input, select, textarea {{ font-size: 16px !important; }}
+    }}
     .bc-checks {{ display: flex; gap: 16px; flex-wrap: wrap; font-size: .82rem; color: var(--muted); margin: 8px 0 10px; }}
     .bc-checks label {{ display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }}
     .preview-box {{
@@ -872,7 +894,7 @@ def create_intelligence_router(
     <div class="brand">
       <span class="brand-dot"></span>
       <h1>OmniAI Hub v2.0 — Intelligence & Knowledge Hub ({biz})</h1>
-      <span class="pill">v2.25</span>
+      <span class="pill">v2.26</span>
     </div>
     <div class="header-actions">
       <div id="intel-accent-picker" class="accent-picker" role="group" aria-label="Accent Colour">
@@ -1057,6 +1079,17 @@ def create_intelligence_router(
         </div>
       </section>
     </div>
+
+    <section class="card" data-intel-group="overview">
+      <div class="card-head">
+        <h2>Production Health Doctor &amp; Pre-Flight Readiness <span id="doctor-score-badge" class="pill">Checking...</span></h2>
+        <div class="header-actions">
+          <button class="btn btn-primary" type="button" onclick="loadHealthDoctor(true)">Re-Run Diagnostics</button>
+        </div>
+      </div>
+      <div id="doctor-summary-bar" class="muted" style="font-size:13px; margin-bottom:10px;">Running pre-flight checks across database, security, AI engine, and channels...</div>
+      <div id="doctor-checks-list" class="empty">Loading diagnostics...</div>
+    </section>
 
     <section class="card" data-intel-group="broadcast overview">
       <div class="card-head">
@@ -1792,11 +1825,55 @@ def create_intelligence_router(
       }}
     }}
 
+    async function loadHealthDoctor(manual) {{
+      const badge = document.getElementById('doctor-score-badge');
+      const bar = document.getElementById('doctor-summary-bar');
+      const box = document.getElementById('doctor-checks-list');
+      if (!box) return;
+      if (manual && badge) badge.textContent = 'Scanning...';
+      try {{
+        const r = await fetch('/api/intelligence/doctor?probe_bridge=true');
+        if (!r.ok) {{
+          box.innerHTML = '<div class="empty">Unable to load Production Health Doctor.</div>';
+          return;
+        }}
+        const d = await r.json();
+        const st = (d.status || 'degraded').toUpperCase();
+        if (badge) {{
+          badge.textContent = `${{d.score}}% · ${{st}}`;
+          badge.style.background = d.status === 'healthy' ? 'rgba(16,185,129,.16)' : (d.status === 'critical' ? 'rgba(239,68,68,.18)' : 'rgba(245,158,11,.16)');
+          badge.style.color = d.status === 'healthy' ? '#10b981' : (d.status === 'critical' ? '#ef4444' : '#f59e0b');
+        }}
+        if (bar) {{
+          const s = d.summary || {{}};
+          bar.textContent = `Checks: ${{s.ok || 0}} OK · ${{s.warn || 0}} Warnings · ${{s.fail || 0}} Critical · OmniAI Hub v${{d.version || ''}}`;
+        }}
+        const rows = (d.checks || []).map(c => {{
+          const col = c.status === 'ok' ? '#10b981' : (c.status === 'fail' ? '#ef4444' : '#f59e0b');
+          const hint = c.fix_hint ? `<div class="muted" style="font-size:12px; margin-top:4px;">Fix: <code>${{esc(c.fix_hint)}}</code></div>` : '';
+          return `<div class="item" style="border-left:3px solid ${{col}}; padding-left:12px;">
+            <div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+              <strong>${{esc(c.title)}}</strong>
+              <span class="pill" style="color:${{col}}; font-size:11px;">${{esc((c.status || '').toUpperCase())}} · ${{esc(c.category)}}</span>
+            </div>
+            <div style="font-size:13px; margin-top:3px;">${{esc(c.detail)}}</div>
+            ${{hint}}
+          </div>`;
+        }}).join('');
+        box.className = '';
+        box.innerHTML = rows || '<div class="empty">No diagnostic checks returned.</div>';
+        if (manual) showToast(`Health Doctor: ${{d.score}}% (${{st}})`);
+      }} catch (e) {{
+        box.innerHTML = '<div class="empty">Error running Health Doctor diagnostics.</div>';
+      }}
+    }}
+
     syncThemeBtn();
     loadAll();
     loadClinicSchedule();
     loadWaBridgeHealth();
     loadPromptVersions();
+    loadHealthDoctor(false);
   </script>
 </body>
 </html>"""
