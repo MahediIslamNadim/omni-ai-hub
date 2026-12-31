@@ -16,7 +16,7 @@ import httpx
 
 from app import __version__
 from app.config import COOKIE_SECURE, SECRET_FILE
-from app import backup_manager, handoff, model_registry, prompt_shield, reply_cache, reply_guardrail
+from app import backup_manager, handoff, model_registry, prompt_shield, reply_cache, reply_guardrail, security
 from app.database import Database, utc_now
 
 
@@ -349,6 +349,42 @@ def run_production_doctor(
             ),
         )
     )
+
+    unsafe_url_slots: list[str] = []
+    for slot_key in (
+        "llm_base_url",
+        "llm_fallback_base_url",
+        "llm_vision_base_url",
+        "llm_audio_base_url",
+        "llm_video_base_url",
+    ):
+        slot_val = (settings.get(slot_key) or "").strip()
+        if slot_val:
+            u_ok, u_reason = security.validate_outbound_url(slot_val, allow_loopback=True)
+            if not u_ok:
+                unsafe_url_slots.append(f"{slot_key} ({u_reason})")
+    ssrf_stats = security.ssrf_metrics.snapshot()
+    if unsafe_url_slots:
+        checks.append(
+            _check(
+                "ssrf_url_guard",
+                "security",
+                "Outbound SSRF & Cloud-Metadata Guard",
+                "fail",
+                f"Unsafe outbound URL(s) detected: {'; '.join(unsafe_url_slots[:3])}",
+                "Replace blocked metadata/private-LAN URLs in Automation & Models with verified provider HTTPS endpoints.",
+            )
+        )
+    else:
+        checks.append(
+            _check(
+                "ssrf_url_guard",
+                "security",
+                "Outbound SSRF & Cloud-Metadata Guard",
+                "ok",
+                f"All configured LLM URLs safe ({ssrf_stats['checked_count']} validated, {ssrf_stats['blocked_count']} SSRF attempt(s) blocked).",
+            )
+        )
 
     secret_exists = SECRET_FILE.exists()
     checks.append(
