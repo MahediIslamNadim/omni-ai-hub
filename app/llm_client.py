@@ -14,6 +14,8 @@ from urllib.parse import urlparse
 
 import httpx
 
+from .model_registry import llm_circuit_breaker
+
 logger = logging.getLogger("omni_ai_hub.llm")
 
 
@@ -102,9 +104,10 @@ LLM_PROVIDER_PRESETS: list[dict[str, Any]] = [
         "id": "gemini",
         "name": "Google Gemini (AI Studio)",
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "api_key_url": "https://aistudio.google.com/apikey",
         "models": {
             "primary": "gemini-3.5-flash-lite",
-            "fallback": "gemini-3.5-flash-lite",
+            "fallback": "gemini-3.8-flash",
             "vision": "gemini-3.5-flash-lite",
             "video": "gemini-3.5-flash-lite",
             "audio_direct": "gemini-3.5-flash-lite",
@@ -115,22 +118,36 @@ LLM_PROVIDER_PRESETS: list[dict[str, Any]] = [
         "id": "groq",
         "name": "Groq Cloud",
         "base_url": "https://api.groq.com/openai/v1",
+        "api_key_url": "https://console.groq.com/keys",
         "models": {
-            "primary": "llama-3.3-70b-versatile",
-            "fallback": "llama-3.3-70b-versatile",
+            "primary": "openai/gpt-oss-120b",
+            "fallback": "llama-3.1-8b-instant",
             "vision": "meta-llama/llama-4-scout-17b-16e-instruct",
             "audio_stt": "whisper-large-v3-turbo",
         },
-        "note": "Ultra-fast text LLM and Whisper voice-note transcription.",
+        "note": "Free-tier ultra-fast LPU text LLM (gpt-oss / llama-3.1) and Whisper voice-note transcription.",
+    },
+    {
+        "id": "grok",
+        "name": "xAI Grok",
+        "base_url": "https://api.grok.com/v1",
+        "api_key_url": "https://console.x.ai/",
+        "models": {
+            "primary": "grok-4.7",
+            "fallback": "grok-4.7",
+            "vision": "grok-4.7",
+        },
+        "note": "Official xAI Grok API (requires SpaceXSI / xAI Console credits).",
     },
     {
         "id": "openrouter",
         "name": "OpenRouter",
         "base_url": "https://openrouter.ai/api/v1",
+        "api_key_url": "https://openrouter.ai/keys",
         "models": {
-            "primary": "google/gemini-2.0-flash-exp:free",
-            "fallback": "google/gemini-2.0-flash-exp:free",
-            "vision": "google/gemini-2.0-flash-exp:free",
+            "primary": "openrouter/free",
+            "fallback": "openrouter/free",
+            "vision": "openrouter/free",
         },
         "note": "Unified gateway to free and paid models via a single API key.",
     },
@@ -138,6 +155,7 @@ LLM_PROVIDER_PRESETS: list[dict[str, Any]] = [
         "id": "deepseek",
         "name": "DeepSeek",
         "base_url": "https://api.deepseek.com/v1",
+        "api_key_url": "https://platform.deepseek.com/api_keys",
         "models": {
             "primary": "deepseek-chat",
             "fallback": "deepseek-chat",
@@ -148,6 +166,7 @@ LLM_PROVIDER_PRESETS: list[dict[str, Any]] = [
         "id": "openai",
         "name": "OpenAI",
         "base_url": "https://api.openai.com/v1",
+        "api_key_url": "https://platform.openai.com/api-keys",
         "models": {
             "primary": "gpt-4o-mini",
             "fallback": "gpt-4o-mini",
@@ -160,6 +179,7 @@ LLM_PROVIDER_PRESETS: list[dict[str, Any]] = [
         "id": "custom",
         "name": "Custom / FreeLLMAPI",
         "base_url": "http://127.0.0.1:8000/v1",
+        "api_key_url": "",
         "models": {
             "primary": "auto",
             "fallback": "auto",
@@ -710,6 +730,19 @@ async def generate_ai_reply(
         has_chain_fallback = len(target_candidates) > 1
         for idx, (cand_url, cand_model, cand_key, provider_tag) in enumerate(target_candidates):
             is_first = idx == 0
+            has_next = idx < len(target_candidates) - 1
+            skip, skip_reason = llm_circuit_breaker.should_skip(
+                cand_url, cand_model, has_backup=has_next
+            )
+            if skip:
+                failure_reasons.append(skip_reason)
+                logger.warning(
+                    "Skipping LLM target %s (%s): %s",
+                    cand_url,
+                    cand_model,
+                    skip_reason,
+                )
+                continue
             try:
                 text, tokens_used = await _call_openai_compatible(
                     client=client,
@@ -723,6 +756,7 @@ async def generate_ai_reply(
                     max_attempts=(2 if has_chain_fallback else 3) if is_first else 2,
                     retry_base_delay=(0.5 if has_chain_fallback else 1.0) if is_first else 0.5,
                 )
+                llm_circuit_breaker.record_success(cand_url, cand_model)
                 latency_ms = int((time.perf_counter() - started) * 1000)
                 used_provider = "fallback" if (not is_first or bool(stt_fallback_note)) else provider_tag
                 return LLMResult(
@@ -738,6 +772,7 @@ async def generate_ai_reply(
                 )
             except Exception as exc:
                 reason = str(exc)[:240]
+                llm_circuit_breaker.record_failure(cand_url, cand_model, reason)
                 failure_reasons.append(reason)
                 if idx < len(target_candidates) - 1:
                     next_url, next_model, _, _ = target_candidates[idx + 1]
