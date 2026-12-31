@@ -38,7 +38,7 @@
         <div class="brand-badge">OA</div>
         <div>
           <div class="brand-title" id="sidebar-biz-name">OmniAI Hub</div>
-          <div class="brand-sub">Messaging Console <span class="brand-version-pill">v2.11</span></div>
+          <div class="brand-sub">Messaging Console <span class="brand-version-pill">v2.24</span></div>
         </div>
       </div>
 
@@ -156,6 +156,12 @@
             <span class="cmdk-label-text">Quick Jump</span>
             <kbd class="cmdk-kbd">⌘K</kbd>
           </button>
+          <div id="accent-picker" class="accent-picker" role="group" aria-label="Accent Colour Theme" title="Choose Accent Colour">
+            <button type="button" class="accent-swatch active" data-accent="emerald" title="Clinical Emerald" aria-label="Clinical Emerald Theme"></button>
+            <button type="button" class="accent-swatch" data-accent="ocean" title="Ocean Blue" aria-label="Ocean Blue Theme"></button>
+            <button type="button" class="accent-swatch" data-accent="indigo" title="Royal Indigo" aria-label="Royal Indigo Theme"></button>
+            <button type="button" class="accent-swatch" data-accent="graphite" title="Warm Graphite" aria-label="Warm Graphite Theme"></button>
+          </div>
           <button type="button" id="theme-toggle-btn" class="theme-toggle-btn" title="Switch Light / Dark Theme" aria-label="Switch to Dark Mode">
             <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
             <svg class="icon-sun hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
@@ -331,6 +337,12 @@
               </select>
               <input type="text" id="contact-tag-filter" placeholder="Filter tag..." />
             </div>
+            <div id="inbox-quick-filters" class="inbox-quick-filters" role="group" aria-label="Quick Inbox Filters">
+              <button type="button" class="qf-pill active" data-qf="all">All</button>
+              <button type="button" class="qf-pill" data-qf="paused">AI Paused</button>
+              <button type="button" class="qf-pill" data-qf="whatsapp">WhatsApp</button>
+              <button type="button" class="qf-pill" data-qf="messenger">Messenger</button>
+            </div>
             <div id="contacts-list" class="contacts-list">
               <div class="empty-state">No conversations yet.</div>
             </div>
@@ -342,9 +354,12 @@
             </div>
             <div id="thread-view" class="thread-view hidden">
               <div class="thread-header">
-                <div>
-                  <h3 id="thread-name">Customer</h3>
-                  <span id="thread-meta" class="muted small"></span>
+                <div style="display:flex;align-items:center;gap:10px;">
+                  <button type="button" id="mobile-thread-back-btn" class="btn btn-secondary btn-sm mobile-back-btn" aria-label="Back to conversations">&larr; Back</button>
+                  <div>
+                    <h3 id="thread-name">Customer</h3>
+                    <span id="thread-meta" class="muted small"></span>
+                  </div>
                 </div>
                 <div class="thread-header-actions">
                   <button type="button" id="thread-rename-btn" class="btn btn-secondary btn-sm" title="Rename this customer">Rename</button>
@@ -1247,6 +1262,24 @@
         </div>
       </section>
     </main>
+    <nav id="mobile-bottom-nav" class="mobile-bottom-nav" aria-label="Mobile Navigation">
+      <button type="button" class="mobile-nav-btn active" data-mobile-tab="overview">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+        <span>Overview</span>
+      </button>
+      <button type="button" class="mobile-nav-btn" data-mobile-tab="inbox">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        <span>Inbox</span>
+      </button>
+      <button type="button" class="mobile-nav-btn" data-mobile-tab="leads">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/></svg>
+        <span>Leads</span>
+      </button>
+      <a class="mobile-nav-btn" href="/intelligence" target="_blank" rel="noopener">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a7 7 0 0 0-7 7c0 2.4 1.2 4.5 3 5.7V17a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-2.3c1.8-1.2 3-3.3 3-5.7a7 7 0 0 0-7-7Z"/><path d="M9 21h6"/></svg>
+        <span>Hub</span>
+      </a>
+    </nav>
   </div>
 
   <div id="cmdk-backdrop" class="cmdk-backdrop hidden" role="dialog" aria-modal="true" aria-label="Command Palette">
