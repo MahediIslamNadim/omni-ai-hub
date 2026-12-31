@@ -737,7 +737,8 @@ async function runAISimulation(runLlm) {
     if (!runLlm || !res.llm) {
       document.getElementById("test-llm-meta").textContent = `Dry-Run Only (0 tokens)${kbNote}`;
       document.getElementById("test-llm-reply").textContent = res.lead_extracted
-        ? `Extracted Lead:\n${JSON.stringify(res.lead_extracted, null, 2)}`
+        ? `Extracted Lead:
+${JSON.stringify(res.lead_extracted, null, 2)}`
         : "Pipeline rules evaluated. Click 'Run Full Simulation' to also generate an LLM reply.";
     } else if (res.llm.skipped) {
       document.getElementById("test-llm-meta").textContent = `LLM Skipped: ${res.llm.skipped_reason}${kbNote}`;
@@ -1051,6 +1052,22 @@ if (kbImportForm) {
 }
 
 /* --- Unified Inbox --- */
+state.inboxQuickFilter = state.inboxQuickFilter || "all";
+
+function contactInitials(name) {
+  const clean = String(name || "?").trim();
+  const parts = clean.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+  return clean.slice(0, 2).toUpperCase() || "?";
+}
+
+function contactAvatarColorClass(seed) {
+  const s = String(seed || "");
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  return `avatar-c${h % 6}`;
+}
+
 async function loadContacts() {
   const q = document.getElementById("contact-search").value.trim();
   const p = document.getElementById("contact-platform-filter").value;
@@ -1058,30 +1075,63 @@ async function loadContacts() {
   const t = tagFilterEl ? tagFilterEl.value.trim() : "";
   const params = new URLSearchParams();
   if (q) params.set("search", q);
-  if (p) params.set("platform", p);
+  const qf = state.inboxQuickFilter || "all";
+  const effectivePlatform = p || (qf === "whatsapp" || qf === "messenger" ? qf : "");
+  if (effectivePlatform) params.set("platform", effectivePlatform);
   if (t) params.set("tag", t);
-  const contacts = await api(`/api/contacts?${params.toString()}`);
+  let contacts = await api(`/api/contacts?${params.toString()}`);
+  if (qf === "paused") {
+    contacts = contacts.filter((c) => !!c.ai_paused);
+  }
   const list = document.getElementById("contacts-list");
   if (!contacts.length) {
     list.innerHTML = `<div class="empty-state">No conversations found.</div>`;
     return;
   }
   list.innerHTML = contacts
-    .map(
-      (c) => `
+    .map((c) => {
+      const label = c.display_name || c.external_id;
+      const initials = contactInitials(label);
+      const colorCls = contactAvatarColorClass(label + ":" + c.id);
+      const dotCls = c.platform === "whatsapp" ? "platform-dot-wa" : "platform-dot-fb";
+      return `
       <div class="contact-item ${c.id === state.selectedContactId ? "active" : ""} ${state.unreadContacts.has(c.id) ? "unread" : ""}" onclick="selectContact(${c.id})">
-        <div class="contact-top">
-          <strong>${state.unreadContacts.has(c.id) ? '<span class="unread-dot"></span>' : ""}${esc(c.display_name || c.external_id)}</strong>
-          <span>
-            <span class="badge ${c.platform === "whatsapp" ? "badge-wa" : "badge-fb"}">${c.platform === "whatsapp" ? "WA" : "FB"}</span>
-            ${c.ai_paused ? `<span class="badge badge-paused">Human</span>` : ""}
-          </span>
+        <div class="contact-item-row">
+          <div class="contact-avatar-wrap">
+            <div class="contact-avatar ${colorCls}">${esc(initials)}</div>
+            <span class="platform-dot ${dotCls}" title="${c.platform === "whatsapp" ? "WhatsApp" : "Messenger"}"></span>
+          </div>
+          <div class="contact-item-body">
+            <div class="contact-top">
+              <strong>${state.unreadContacts.has(c.id) ? '<span class="unread-dot"></span>' : ""}${esc(label)}</strong>
+              <span>
+                <span class="badge ${c.platform === "whatsapp" ? "badge-wa" : "badge-fb"}">${c.platform === "whatsapp" ? "WA" : "FB"}</span>
+                ${c.ai_paused ? `<span class="badge badge-paused">Human</span>` : ""}
+              </span>
+            </div>
+            <div class="contact-preview">${esc(c.last_message || "")}</div>
+            ${c.tags ? `<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px;">${c.tags.split(",").map((tg) => tg.trim()).filter(Boolean).map((tg) => `<span class="badge" style="font-size:10px;">#${esc(tg)}</span>`).join("")}</div>` : ""}
+          </div>
         </div>
-        <div class="contact-preview">${esc(c.last_message || "")}</div>
-        ${c.tags ? `<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px;">${c.tags.split(",").map((tg) => tg.trim()).filter(Boolean).map((tg) => `<span class="badge" style="font-size:10px;">#${esc(tg)}</span>`).join("")}</div>` : ""}
-      </div>`
-    )
+      </div>`;
+    })
     .join("");
+}
+
+document.querySelectorAll("#inbox-quick-filters .qf-pill").forEach((pill) => {
+  pill.addEventListener("click", () => {
+    state.inboxQuickFilter = pill.getAttribute("data-qf") || "all";
+    document.querySelectorAll("#inbox-quick-filters .qf-pill").forEach((p) => p.classList.toggle("active", p === pill));
+    loadContacts();
+  });
+});
+
+const mobileBackBtn = document.getElementById("mobile-thread-back-btn");
+if (mobileBackBtn) {
+  mobileBackBtn.addEventListener("click", () => {
+    const layout = document.querySelector(".inbox-layout");
+    if (layout) layout.classList.remove("mobile-thread-open");
+  });
 }
 
 document.getElementById("contact-search").addEventListener("input", () => loadContacts());
@@ -1103,6 +1153,8 @@ async function loadThread(contactId) {
   state.selectedContact = data.contact;
   document.getElementById("thread-empty").classList.add("hidden");
   document.getElementById("thread-view").classList.remove("hidden");
+  const inboxLayout = document.querySelector(".inbox-layout");
+  if (inboxLayout) inboxLayout.classList.add("mobile-thread-open");
 
   document.getElementById("thread-name").textContent = data.contact.display_name || data.contact.external_id;
   document.getElementById("thread-meta").textContent = `${data.contact.platform.toUpperCase()} • ID: ${data.contact.external_id}`;
@@ -1118,7 +1170,8 @@ async function loadThread(contactId) {
   msgBox.innerHTML = data.messages
     .map((m) => {
       const cls = m.direction === "inbound" ? "msg-in" : m.sender_type === "human" ? "msg-human" : "msg-ai";
-      const label = m.direction === "inbound" ? "Customer" : m.sender_type === "human" ? "Human Agent" : "AI";
+      const label = m.direction === "inbound" ? "Customer" : m.sender_type === "human" ? "Admin" : "AI";
+      const chipCls = m.direction === "inbound" ? "sender-chip-customer" : m.sender_type === "human" ? "sender-chip-human" : "sender-chip-ai";
       const err = m.status === "failed" ? ` • FAILED: ${esc(m.error_detail)}` : "";
       const retryBtn =
         m.direction === "outbound" && m.status === "failed"
@@ -1127,7 +1180,7 @@ async function loadThread(contactId) {
       return `
         <div class="msg-bubble ${cls}" data-msg-id="${m.id}">
           <div>${esc(m.content)}</div>
-          <div class="msg-meta">${label} &middot; ${esc(m.created_at)}${err}${retryBtn}</div>
+          <div class="msg-meta"><span class="sender-chip ${chipCls}">${label}</span> ${esc(m.created_at)}${err}${retryBtn}</div>
         </div>`;
     })
     .join("");
