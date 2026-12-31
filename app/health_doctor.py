@@ -16,7 +16,7 @@ import httpx
 
 from app import __version__
 from app.config import BASE_DIR, COOKIE_SECURE, SECRET_FILE
-from app import backup_manager, db_maintenance, handoff, log_shield, model_registry, prompt_shield, quota_guard, reply_cache, reply_guardrail, security, vps_hardening
+from app import backup_manager, db_maintenance, handoff, kb_auditor, log_shield, model_registry, prompt_shield, quota_guard, reply_cache, reply_guardrail, security, vps_hardening
 from app.database import Database, utc_now
 
 
@@ -605,6 +605,30 @@ def run_production_doctor(
                 "warn",
                 "Knowledge Base is empty (0 entries).",
                 "Add services, prices, and FAQs under Knowledge Base or load the Clinic Preset.",
+            )
+        )
+
+    try:
+        kb_q = kb_auditor.audit_knowledge_base(db)
+        checks.append(
+            _check(
+                "kb_quality_audit",
+                "ai",
+                "Knowledge Base Quality & Conflict Audit",
+                kb_q["status"],
+                kb_q["detail"],
+                kb_q["fix_hint"],
+            )
+        )
+    except Exception as exc:
+        checks.append(
+            _check(
+                "kb_quality_audit",
+                "ai",
+                "Knowledge Base Quality & Conflict Audit",
+                "warn",
+                f"Unable to audit Knowledge Base quality ({type(exc).__name__}).",
+                "Run 'venv/bin/python scripts/vps_kb_audit.py' to inspect Knowledge Base entries.",
             )
         )
 
