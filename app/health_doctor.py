@@ -16,7 +16,7 @@ import httpx
 
 from app import __version__
 from app.config import COOKIE_SECURE, SECRET_FILE
-from app import model_registry, prompt_shield, reply_cache
+from app import backup_manager, model_registry, prompt_shield, reply_cache
 from app.database import Database, utc_now
 
 
@@ -205,6 +205,37 @@ def run_production_doctor(
                 "VPS Disk Capacity",
                 "warn",
                 "Unable to inspect disk usage on this volume.",
+            )
+        )
+
+    try:
+        bak_audit = backup_manager.check_backup_freshness(
+            db.db_path, max_age_hours=26.0, verify_latest=True
+        )
+        fix_hint = ""
+        if bak_audit["status"] == "warn":
+            fix_hint = "Run 'venv/bin/python scripts/vps_backup.py' or schedule daily cron backups."
+        elif bak_audit["status"] == "fail":
+            fix_hint = "Create a fresh verified backup immediately via 'venv/bin/python scripts/vps_backup.py' and inspect disk health."
+        checks.append(
+            _check(
+                "backup_freshness",
+                "database",
+                "SQLite Backup Freshness & Integrity",
+                bak_audit["status"],
+                bak_audit["detail"],
+                fix_hint,
+            )
+        )
+    except Exception as exc:
+        checks.append(
+            _check(
+                "backup_freshness",
+                "database",
+                "SQLite Backup Freshness & Integrity",
+                "warn",
+                f"Unable to audit SQLite backups ({type(exc).__name__}).",
+                "Verify permissions on data/backups/ and run 'venv/bin/python scripts/vps_backup.py'.",
             )
         )
 
