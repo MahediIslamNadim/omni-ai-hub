@@ -1,3 +1,3 @@
 """OmniAI Hub — Production WhatsApp & Facebook Messenger AI Control Panel."""
 
-__version__ = "2.19.0"
+__version__ = "2.20.0"

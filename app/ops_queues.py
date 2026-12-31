@@ -1,8 +1,10 @@
-"""Live Human-Takeover SLA Queue & Patient Feedback Wall Helpers (v2.19.0).
+"""Live SLA Queue, Patient Feedback, Delivery Recovery & Ops Audit Helpers (v2.20.0).
 
-Provides read-only queue inspection and 1-click AI resume actions for
-Human-Takeover paused conversations, plus aggregated patient care ratings and
-feedback triage from `post_visit_feedback` (safely tolerating fresh installs).
+Provides read-only queue inspection and 1-click actions for:
+  - Human-Takeover AI-paused SLA queue & manual resume
+  - Aggregated patient care ratings & negative-feedback triage (`post_visit_feedback`)
+  - Failed-outbound delivery recovery queue (`messages` + `outbound_retry_tracker`)
+  - Chronological Ops & Automation audit trail (`webhook_logs`)
 """
 
 from __future__ import annotations
@@ -91,7 +93,6 @@ def list_paused_sla_queue(db: Any, *, limit: int = 50) -> dict[str, Any]:
                 }
             )
 
-    # Prioritize contacts waiting for a human reply, longest wait first
     items.sort(key=lambda x: (0 if x["needs_human_reply"] else 1, -x["waiting_minutes"]))
     waiting_count = sum(1 for i in items if i["needs_human_reply"])
 
@@ -201,3 +202,112 @@ def list_patient_feedback(
         ]
 
     return {"summary": summary, "items": items, "count": len(items)}
+
+
+def list_failed_outbound_deliveries(db: Any, *, limit: int = 30) -> dict[str, Any]:
+    """Return recent failed outbound messages with their retry tracker metadata."""
+    safe_limit = max(1, min(100, int(limit or 30)))
+    items: list[dict[str, Any]] = []
+
+    with db.connect() as conn:
+        has_tracker = _table_exists(conn, "outbound_retry_tracker")
+        if has_tracker:
+            rows = conn.execute(
+                """
+                SELECT
+                    m.id AS message_id, m.contact_id, m.platform, m.content,
+                    m.error_detail, m.created_at,
+                    c.display_name, c.external_id,
+                    COALESCE(t.attempt_count, 0) AS attempt_count,
+                    COALESCE(t.status, 'new') AS tracker_status,
+                    COALESCE(t.next_retry_at, '') AS next_retry_at,
+                    COALESCE(t.last_error, '') AS tracker_error
+                FROM messages m
+                LEFT JOIN contacts c ON c.id = m.contact_id
+                LEFT JOIN outbound_retry_tracker t ON t.message_id = m.id
+                WHERE m.direction = 'outbound' AND m.status = 'failed'
+                ORDER BY m.id DESC
+                LIMIT ?
+                """,
+                (safe_limit,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT
+                    m.id AS message_id, m.contact_id, m.platform, m.content,
+                    m.error_detail, m.created_at,
+                    c.display_name, c.external_id,
+                    0 AS attempt_count,
+                    'new' AS tracker_status,
+                    '' AS next_retry_at,
+                    '' AS tracker_error
+                FROM messages m
+                LEFT JOIN contacts c ON c.id = m.contact_id
+                WHERE m.direction = 'outbound' AND m.status = 'failed'
+                ORDER BY m.id DESC
+                LIMIT ?
+                """,
+                (safe_limit,),
+            ).fetchall()
+
+        for r in rows:
+            preview = str(r["content"] or "").strip()
+            if len(preview) > 130:
+                preview = preview[:127] + "..."
+            items.append(
+                {
+                    "message_id": int(r["message_id"]),
+                    "contact_id": int(r["contact_id"]),
+                    "display_name": r["display_name"] or r["external_id"] or f"Contact #{r['contact_id']}",
+                    "platform": r["platform"] or "whatsapp",
+                    "content_preview": preview,
+                    "error_detail": str(r["tracker_error"] or r["error_detail"] or "Delivery failed"),
+                    "attempt_count": int(r["attempt_count"] or 0),
+                    "tracker_status": str(r["tracker_status"] or "new"),
+                    "next_retry_at": str(r["next_retry_at"] or ""),
+                    "created_at": str(r["created_at"] or ""),
+                }
+            )
+
+    retrying_cnt = sum(1 for i in items if i["tracker_status"] in ("new", "retrying"))
+    exhausted_cnt = sum(1 for i in items if i["tracker_status"] in ("exhausted", "skipped"))
+    return {
+        "summary": {
+            "total_failed": len(items),
+            "retrying_count": retrying_cnt,
+            "exhausted_count": exhausted_cnt,
+        },
+        "items": items,
+        "count": len(items),
+    }
+
+
+def list_ops_audit_trail(db: Any, *, limit: int = 30) -> dict[str, Any]:
+    """Return recent system & automation operational audit events from webhook_logs."""
+    safe_limit = max(1, min(100, int(limit or 30)))
+    with db.connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, platform, event_type, status_code, summary, created_at
+            FROM webhook_logs
+            WHERE platform = 'system'
+               OR event_type IN ('automation_toggle', 'sla_manual_resume', 'manual_retry_run')
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (safe_limit,),
+        ).fetchall()
+
+    events = [
+        {
+            "id": int(r["id"]),
+            "platform": r["platform"],
+            "event_type": r["event_type"],
+            "status_code": int(r["status_code"] or 200),
+            "summary": r["summary"] or "",
+            "created_at": r["created_at"] or "",
+        }
+        for r in rows
+    ]
+    return {"events": events, "count": len(events)}

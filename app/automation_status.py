@@ -1,4 +1,4 @@
-"""Unified Automation Health, Live Toggle Controls & Ops Telemetry (v2.18.0).
+"""Unified Automation Health, Live Toggle Controls & Ops Telemetry (v2.20.0).
 
 Inspects and controls the live state of all OmniAI Hub v2.x autonomous background
 engines directly via SQLite (safely tolerating uninitialized tables on fresh
@@ -14,7 +14,7 @@ from typing import Any
 ENGINE_SETTING_MAP: dict[str, str] = {
     "ai_master": "ai_master_enabled",
     "followup_engine": "followup_enabled",
-    "retry_queue": "outbound_retry_enabled",
+    "retry_queue": "auto_retry_enabled",
     "knowledge_gaps": "knowledge_gaps_enabled",
     "sla_monitor": "sla_watchdog_enabled",
     "appointment_reminders": "appointment_reminders_enabled",
@@ -105,11 +105,27 @@ def collect_automation_health(db: Any) -> dict[str, Any]:
         )
 
         # 3. Failed-Outbound Delivery Recovery Queue
-        retry_enabled = str(settings.get("outbound_retry_enabled", "true")).lower() != "false"
-        retry_pending = 0
-        if _table_exists(conn, "outbound_retry_queue"):
+        retry_enabled = str(settings.get("auto_retry_enabled", "true")).lower() != "false"
+        if _table_exists(conn, "outbound_retry_tracker"):
             retry_pending = int(
-                _scalar(conn, "SELECT COUNT(*) FROM outbound_retry_queue WHERE status = 'pending'")
+                _scalar(
+                    conn,
+                    """
+                    SELECT COUNT(*)
+                    FROM messages m
+                    LEFT JOIN outbound_retry_tracker t ON t.message_id = m.id
+                    WHERE m.direction = 'outbound'
+                      AND m.status = 'failed'
+                      AND COALESCE(t.status, 'new') IN ('new', 'retrying')
+                    """,
+                )
+            )
+        else:
+            retry_pending = int(
+                _scalar(
+                    conn,
+                    "SELECT COUNT(*) FROM messages WHERE direction = 'outbound' AND status = 'failed'",
+                )
             )
         engines.append(
             {

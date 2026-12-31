@@ -1,4 +1,4 @@
-"""Customer Intelligence, Automation Health, SLA Queue, Feedback & Broadcast Studio Router (v2.19).
+"""Customer Intelligence, Automation Health, Ops Queues & Broadcast Studio Router (v2.20).
 
 Exposes REST APIs and a standalone Premium SaaS Web UI (/intelligence) for:
   - Per-contact long-term memory dossiers & Hot/Warm/Cold lead scoring
@@ -8,6 +8,7 @@ Exposes REST APIs and a standalone Premium SaaS Web UI (/intelligence) for:
   - Interactive Targeted Broadcast Studio (Dry-Run Preview, Safe Dispatch & History)
   - Unified Automation Health Grid with Live Per-Engine & Master AI Toggle Controls
   - Live Human-Takeover SLA Queue (1-click Resume AI) & Patient Care Ratings Wall
+  - Live Failed-Outbound Delivery Recovery Inspector & Automation Audit Trail
   - Live Ops & Intelligence KPI summary synced with Light & Midnight Obsidian Dark mode
 """
 
@@ -27,6 +28,7 @@ from app import (
     followup_engine,
     knowledge_gaps,
     ops_queues,
+    retry_queue,
 )
 
 
@@ -65,7 +67,7 @@ def create_intelligence_router(
     require_auth: Callable[..., Any],
     require_admin: Callable[..., Any],
 ) -> APIRouter:
-    """Create the Intelligence, Automation Health, SLA Queue, Feedback & Broadcast router."""
+    """Create the Intelligence, Automation Health, Ops Queues & Broadcast router."""
     router = APIRouter(tags=["intelligence-v2"])
 
     @router.get("/api/intelligence/contacts/{contact_id}/dossier")
@@ -317,6 +319,31 @@ def create_intelligence_router(
     ) -> dict[str, Any]:
         return ops_queues.list_patient_feedback(repo, limit=limit, max_rating=max_rating)
 
+    @router.get("/api/intelligence/retry-queue")
+    def get_retry_queue(limit: int = 30, _user: dict = Depends(require_auth)) -> dict[str, Any]:
+        return ops_queues.list_failed_outbound_deliveries(repo, limit=limit)
+
+    @router.post("/api/intelligence/retry-queue/run")
+    async def run_retry_queue_now(
+        request: Request,
+        admin: dict = Depends(require_admin),
+    ) -> dict[str, Any]:
+        realtime = getattr(request.app.state, "realtime", None)
+        stats = await retry_queue.process_failed_outbound_retries(repo, realtime=realtime)
+        if hasattr(repo, "add_webhook_log"):
+            actor = str(admin.get("username") or "admin")
+            repo.add_webhook_log(
+                "system",
+                "manual_retry_run",
+                200,
+                f"{actor} triggered delivery recovery: checked={stats.get('checked', 0)}, recovered={stats.get('recovered', 0)}, deferred={stats.get('deferred', 0)}",
+            )
+        return {"ok": True, **stats}
+
+    @router.get("/api/intelligence/audit-trail")
+    def get_audit_trail(limit: int = 30, _user: dict = Depends(require_auth)) -> dict[str, Any]:
+        return ops_queues.list_ops_audit_trail(repo, limit=limit)
+
     @router.post("/api/intelligence/broadcasts/preview")
     def preview_broadcast(
         payload: BroadcastPreviewPayload,
@@ -564,7 +591,7 @@ def create_intelligence_router(
     <div class="brand">
       <span class="brand-dot"></span>
       <h1>OmniAI Hub v2.0 — Intelligence & Knowledge Hub ({biz})</h1>
-      <span class="pill">v2.19</span>
+      <span class="pill">v2.20</span>
     </div>
     <div class="header-actions">
       <button id="theme-toggle-btn" class="btn-ghost" type="button" onclick="toggleTheme()">Theme</button>
@@ -620,6 +647,22 @@ def create_intelligence_router(
           <button id="fb-filter-btn" class="btn-ghost" type="button" onclick="toggleFeedbackFilter()">Low Ratings (&le;2&#9733;)</button>
         </div>
         <div id="feedback-list" class="empty">Loading patient feedback...</div>
+      </section>
+    </div>
+
+    <div class="grid-2">
+      <section class="card">
+        <div class="card-head">
+          <h2>Failed-Outbound Delivery Recovery <span id="retry-queue-badge" class="pill">Loading...</span></h2>
+          <button class="btn" type="button" onclick="runRetryQueue()">Run Recovery Now</button>
+        </div>
+        <div id="retry-queue-list" class="empty">Loading failed outbound deliveries...</div>
+      </section>
+      <section class="card">
+        <div class="card-head">
+          <h2>Automation & Ops Audit Trail <span id="audit-trail-badge" class="pill pill-muted">Recent</span></h2>
+        </div>
+        <div id="audit-trail-list" class="empty">Loading ops audit trail...</div>
       </section>
     </div>
 
@@ -734,6 +777,17 @@ def create_intelligence_router(
         showToast(err.detail || 'Could not resume AI for this contact.');
       }}
     }}
+    async function runRetryQueue() {{
+      const r = await fetch('/api/intelligence/retry-queue/run', {{ method: 'POST' }});
+      if (r.ok) {{
+        const j = await r.json();
+        showToast(`Recovery done: recovered=${{j.recovered || 0}}, deferred=${{j.deferred || 0}}, skipped=${{j.skipped || 0}}`);
+        loadAll();
+      }} else {{
+        const err = await r.json().catch(() => ({{}}));
+        showToast(err.detail || 'Admin access required to run delivery recovery.');
+      }}
+    }}
     function toggleFeedbackFilter() {{
       window.__lowRatingOnly = !window.__lowRatingOnly;
       const btn = document.getElementById('fb-filter-btn');
@@ -812,11 +866,13 @@ def create_intelligence_router(
     }}
     async function loadAll() {{
       const fbUrl = window.__lowRatingOnly ? '/api/intelligence/patient-feedback?max_rating=2' : '/api/intelligence/patient-feedback';
-      const [opsRes, healthRes, slaRes, fbRes, gapRes, bcRes, qaRes, fupRes] = await Promise.all([
+      const [opsRes, healthRes, slaRes, fbRes, retryRes, auditRes, gapRes, bcRes, qaRes, fupRes] = await Promise.all([
         fetch('/api/intelligence/ops-summary'),
         fetch('/api/intelligence/automations/health'),
         fetch('/api/intelligence/sla-queue'),
         fetch(fbUrl),
+        fetch('/api/intelligence/retry-queue'),
+        fetch('/api/intelligence/audit-trail'),
         fetch('/api/intelligence/knowledge-gaps'),
         fetch('/api/intelligence/broadcasts'),
         fetch('/api/intelligence/learned-qa'),
@@ -906,6 +962,46 @@ def create_intelligence_router(
                 <div class="item-a">${{esc(f.comment || '(Rating only)')}}</div>
               </div>`;
           }}).join('');
+        }}
+      }}
+      if (retryRes.ok) {{
+        const rq = await retryRes.json();
+        const sum = rq.summary || {{}};
+        const badge = document.getElementById('retry-queue-badge');
+        badge.textContent = sum.total_failed ? `${{sum.retrying_count}} retrying · ${{sum.total_failed}} failed` : 'All Delivered';
+        badge.className = sum.retrying_count > 0 ? 'pill pill-warn' : 'pill pill-ok';
+        const el = document.getElementById('retry-queue-list');
+        const items = rq.items || [];
+        if (!items.length) {{
+          el.innerHTML = '<div class="empty">No failed outbound deliveries in queue.</div>';
+        }} else {{
+          el.innerHTML = items.slice(0, 8).map(m => `
+            <div class="item">
+              <div class="meta">
+                <span><b>${{esc(m.display_name)}}</b> (${{esc(m.platform)}}) · Attempt ${{m.attempt_count}}</span>
+                <span class="${{m.tracker_status === 'exhausted' ? 'pill pill-danger' : 'pill pill-warn'}}">${{esc(m.tracker_status)}}</span>
+              </div>
+              <div class="item-q">${{esc(m.content_preview)}}</div>
+              <div class="item-a">Error: ${{esc(m.error_detail)}}</div>
+            </div>`).join('');
+        }}
+      }}
+      if (auditRes.ok) {{
+        const au = await auditRes.json();
+        const events = au.events || [];
+        document.getElementById('audit-trail-badge').textContent = `${{events.length}} event(s)`;
+        const el = document.getElementById('audit-trail-list');
+        if (!events.length) {{
+          el.innerHTML = '<div class="empty">No automation or SLA audit events logged yet.</div>';
+        }} else {{
+          el.innerHTML = events.slice(0, 10).map(ev => `
+            <div class="item">
+              <div class="meta">
+                <span><b>${{esc(ev.event_type)}}</b></span>
+                <span>${{esc(ev.created_at)}}</span>
+              </div>
+              <div class="item-a">${{esc(ev.summary)}}</div>
+            </div>`).join('');
         }}
       }}
       if (gapRes.ok) {{
