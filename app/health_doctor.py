@@ -16,7 +16,7 @@ import httpx
 
 from app import __version__
 from app.config import COOKIE_SECURE, SECRET_FILE
-from app import backup_manager, handoff, model_registry, prompt_shield, reply_cache, reply_guardrail, security
+from app import backup_manager, handoff, model_registry, prompt_shield, quota_guard, reply_cache, reply_guardrail, security
 from app.database import Database, utc_now
 
 
@@ -562,6 +562,48 @@ def run_production_doctor(
                 "warn",
                 "Smart FAQ Reply Cache is disabled (reply_cache_enabled=false).",
                 "Re-enable Smart FAQ Reply Cache to save LLM API quota on repetitive customer questions.",
+            )
+        )
+
+    q_snap = quota_guard.daily_quota_guard.snapshot(settings)
+    if q_snap["status"] == "exceeded":
+        checks.append(
+            _check(
+                "llm_quota_budget",
+                "ai",
+                "Daily LLM Token & Request Budget",
+                "fail",
+                (
+                    f"{q_snap['reason']} ({q_snap['blocked_requests']} request(s) guarded today; "
+                    f"FAQ cache still serving free hits)."
+                ),
+                "Raise llm_daily_token_budget / llm_daily_request_budget or wait for daily UTC reset.",
+            )
+        )
+    elif q_snap["status"] == "soft_warn":
+        checks.append(
+            _check(
+                "llm_quota_budget",
+                "ai",
+                "Daily LLM Token & Request Budget",
+                "warn",
+                f"{q_snap['reason']} ({q_snap['tokens_used']} tokens, {q_snap['requests_used']} requests today).",
+                "Monitor traffic spikes or increase daily LLM budget headroom in settings.",
+            )
+        )
+    else:
+        cap_desc = (
+            f"cap: {q_snap['token_limit']} tok / {q_snap['request_limit']} req"
+            if (q_snap["token_limit"] > 0 or q_snap["request_limit"] > 0)
+            else "monitor-only (no hard cap)"
+        )
+        checks.append(
+            _check(
+                "llm_quota_budget",
+                "ai",
+                "Daily LLM Token & Request Budget",
+                "ok",
+                f"Today UTC ({q_snap['date_utc']}): {q_snap['tokens_used']} tokens, {q_snap['requests_used']} requests ({cap_desc}).",
             )
         )
 
