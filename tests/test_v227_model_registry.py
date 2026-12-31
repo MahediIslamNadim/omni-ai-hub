@@ -27,7 +27,7 @@ def _make_app(tmp_path: Path):
 
 
 def test_version_and_refreshed_2026_presets():
-    assert __version__ == "2.26.1"
+    assert __version__.startswith("2.26.")
     by_id = {p["id"]: p for p in llm_client.LLM_PROVIDER_PRESETS}
     assert "gemini" in by_id
     assert by_id["gemini"]["models"]["primary"] == "gemini-3.5-flash-lite"

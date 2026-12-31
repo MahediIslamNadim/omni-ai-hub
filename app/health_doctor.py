@@ -16,7 +16,7 @@ import httpx
 
 from app import __version__
 from app.config import COOKIE_SECURE, SECRET_FILE
-from app import model_registry
+from app import model_registry, prompt_shield
 from app.database import Database, utc_now
 
 
@@ -291,6 +291,17 @@ def run_production_doctor(
                 "Not required while using Phone QR Bridge without Meta Cloud webhooks.",
             )
         )
+
+    ps_stats = prompt_shield.shield_metrics.snapshot()
+    checks.append(
+        _check(
+            "prompt_shield",
+            "security",
+            "Prompt-Injection & Secret-Leak Shield",
+            "ok",
+            f"Active ({ps_stats['inspected_count']} inspected, {ps_stats['injection_attempts_flagged']} injection(s) flagged, {ps_stats['outbound_secrets_redacted']} secret leak(s) redacted).",
+        )
+    )
 
     secret_exists = SECRET_FILE.exists()
     checks.append(
