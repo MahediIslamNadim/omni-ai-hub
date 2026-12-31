@@ -347,9 +347,27 @@
                   <span id="thread-meta" class="muted small"></span>
                 </div>
                 <div class="thread-header-actions">
+                  <button type="button" id="thread-rename-btn" class="btn btn-secondary btn-sm" title="Rename this customer">Rename</button>
+                  <button type="button" id="thread-dossier-btn" class="btn btn-secondary btn-sm" title="View customer memory, leads &amp; feedback">Dossier</button>
                   <button type="button" id="thread-export-btn" class="btn btn-secondary btn-sm" title="Download full conversation transcript (.txt)">Export Chat</button>
                   <button id="thread-handoff-btn" class="btn btn-secondary btn-sm">Pause AI (Take Over)</button>
                 </div>
+              </div>
+              <div id="contact-rename-bar" class="contact-tags-bar hidden">
+                <span class="bar-label">Rename</span>
+                <input type="text" id="contact-rename-input" placeholder="Enter customer full name..." maxlength="120" />
+                <button type="button" id="save-contact-rename-btn" class="btn btn-primary btn-sm">Save Name</button>
+                <button type="button" id="cancel-contact-rename-btn" class="btn btn-secondary btn-sm">Cancel</button>
+              </div>
+              <div id="thread-dossier-panel" class="dossier-panel hidden">
+                <div class="dossier-head">
+                  <strong>Customer Memory &amp; Lead Dossier</strong>
+                  <div class="dossier-head-actions">
+                    <button type="button" id="dossier-sync-fb-btn" class="btn btn-secondary btn-sm hidden">Sync FB Name</button>
+                    <button type="button" id="dossier-refresh-btn" class="btn btn-secondary btn-sm">Refresh</button>
+                  </div>
+                </div>
+                <div id="thread-dossier-body" class="dossier-body muted small">Loading dossier...</div>
               </div>
               <div class="contact-tags-bar">
                 <span class="bar-label">Tags</span>
