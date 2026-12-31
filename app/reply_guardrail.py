@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from app import adaptive_memory
+from app import adaptive_memory, prompt_shield
 
 _INTERNAL_LEAK_PATTERNS = (
     re.compile(r"===\s*PER-CONTACT CONVERSATION MEMORY[\s\S]*?(?=\n\n|$)", re.IGNORECASE),
@@ -84,6 +84,13 @@ def verify_and_sanitize_reply(
         modified = True
         flags.append("prompt_leak_stripped")
         warnings.append("Removed internal memory marker from AI reply.")
+
+    # 1b. Redact any leaked API keys, Meta/Telegram tokens, or internal prompt headers
+    text, redacted_types = prompt_shield.redact_outbound_secrets(text)
+    if redacted_types:
+        modified = True
+        flags.append("secret_leak_redacted")
+        warnings.append(f"Redacted leaked credential/header ({', '.join(redacted_types)}) from AI reply.")
 
     # 2. Enforce verified clinic location (Katkhal, Mithamain, Kishoreganj — never hallucinate Sylhet)
     corpus = f"{system_prompt}\n" + "\n".join(str(k.get("content") or "") for k in (kb_entries or []))
