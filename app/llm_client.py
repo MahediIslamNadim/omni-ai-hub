@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from . import kb_retriever, prompt_shield
+from . import kb_retriever, prompt_shield, reply_cache
 from .model_registry import llm_circuit_breaker
 
 logger = logging.getLogger("omni_ai_hub.llm")
@@ -29,8 +29,9 @@ class LLMResult:
     provider_used: str = "primary"  # "primary" | "fallback"
     model_used: str = ""
     fallback_reason: str = ""
-    route_used: str = "text"  # "text" | "multimodal" | "vision" | "audio_stt" | "audio_direct" | "video"
+    route_used: str = "text"  # "text" | "multimodal" | "vision" | "audio_stt" | "audio_direct" | "video" | "faq_cache"
     transcript: str = ""
+    cache_hit: bool = False
 
 
 _TOKEN_SPLIT = re.compile(r"[^\w\u0980-\u09FF]+", re.UNICODE)
@@ -711,6 +712,43 @@ async def generate_ai_reply(
             media_items=effective_media_items,
         )
 
+        cache_enabled = (settings.get("reply_cache_enabled") or "true").strip().lower() != "false"
+        cache_ttl = reply_cache.parse_cache_ttl(settings.get("reply_cache_ttl_seconds"))
+        cache_allowed, cache_reason = reply_cache.is_cacheable_query(
+            user_message=effective_user_message,
+            history=history,
+            media_items=effective_media_items,
+            temperature=temperature,
+            enabled=cache_enabled,
+        )
+        cache_key = ""
+        if cache_allowed and target_candidates:
+            prim_url, prim_model, _, _ = target_candidates[0]
+            cache_key = reply_cache.build_cache_key(
+                user_message=effective_user_message,
+                system_text=system_text,
+                base_url=prim_url,
+                model=prim_model,
+                max_tokens=max_tokens,
+            )
+            cached = reply_cache.faq_reply_cache.get(cache_key)
+            if cached is not None:
+                latency_ms = int((time.perf_counter() - started) * 1000)
+                return LLMResult(
+                    reply_text=cached.reply_text,
+                    tokens_used=0,
+                    latency_ms=latency_ms,
+                    matched_kb_titles=list(cached.matched_kb_titles),
+                    provider_used="cache",
+                    model_used=cached.model_used or prim_model,
+                    fallback_reason="",
+                    route_used="faq_cache",
+                    transcript=transcript_text,
+                    cache_hit=True,
+                )
+        elif cache_enabled:
+            reply_cache.faq_reply_cache.record_bypass(cache_reason)
+
         failure_reasons: list[str] = []
         if stt_fallback_note:
             failure_reasons.append(stt_fallback_note)
@@ -747,6 +785,16 @@ async def generate_ai_reply(
                 llm_circuit_breaker.record_success(cand_url, cand_model)
                 latency_ms = int((time.perf_counter() - started) * 1000)
                 used_provider = "fallback" if (not is_first or bool(stt_fallback_note)) else provider_tag
+                matched_titles = [item["title"] for item in relevant_kb]
+                if cache_allowed and cache_key:
+                    reply_cache.faq_reply_cache.put(
+                        cache_key,
+                        reply_text=text,
+                        tokens_used=tokens_used,
+                        matched_kb_titles=matched_titles,
+                        model_used=cand_model,
+                        ttl_seconds=cache_ttl,
+                    )
                 return LLMResult(
                     reply_text=text,
                     tokens_used=tokens_used,
