@@ -1,8 +1,10 @@
 """Real contact identity resolution for Facebook Messenger and WhatsApp.
 
-Resolves real Facebook account names via Meta Graph API (with graceful fallback
-and negative-lookup TTL caching), formats WhatsApp numbers cleanly when a user
-has no display name, and prevents placeholders from overwriting known real names.
+Resolves real Facebook account names via Meta Graph API (primary User Profile API
+using valid `first_name,last_name,profile_pic` fields + automatic Page Conversations
+`participants` fallback when direct PSID lookup is restricted), formats WhatsApp
+numbers cleanly when a user has no display name, and prevents placeholders from
+overwriting known real names.
 """
 
 from __future__ import annotations
@@ -163,58 +165,162 @@ def get_existing_contact_name(db: Any, platform: str, external_id: str) -> str:
         return ""
 
 
+def _extract_graph_error(resp: httpx.Response) -> str:
+    try:
+        body = resp.json()
+        if isinstance(body, dict) and isinstance(body.get("error"), dict):
+            err = body["error"]
+            code = err.get("code", "")
+            msg = str(err.get("message") or "").strip()
+            return f"HTTP {resp.status_code} (code={code}): {msg}"[:240]
+    except Exception:
+        pass
+    return f"HTTP {resp.status_code}"
+
+
+async def _fetch_from_page_conversations(
+    client: httpx.AsyncClient,
+    *,
+    psid: str,
+    page_id: str,
+    token: str,
+    graph_version: str,
+    errors: list[str],
+) -> dict[str, str] | None:
+    """Fallback lookup using Page Conversations API (`/{page_id}/conversations?user_id={psid}`).
+
+    Works with standard `pages_messaging` permission even when direct `/{psid}` lookup
+    is restricted by Meta's Business Asset User Profile Access rules.
+    """
+    clean_page_id = (page_id or "").strip()
+    if not clean_page_id:
+        return None
+
+    url = f"https://graph.facebook.com/{graph_version}/{clean_page_id}/conversations"
+    params = {
+        "user_id": psid,
+        "fields": "participants",
+        "access_token": token,
+    }
+    try:
+        resp = await client.get(url, params=params)
+        if resp.status_code != 200:
+            errors.append(f"conversations: {_extract_graph_error(resp)}")
+            return None
+        payload = resp.json()
+        conv_list = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(conv_list, list):
+            return None
+
+        for conv in conv_list:
+            participants = ((conv or {}).get("participants") or {}).get("data") or []
+            # Prefer exact PSID match first, then any non-page participant
+            matched_name = ""
+            fallback_name = ""
+            for p in participants:
+                if not isinstance(p, dict):
+                    continue
+                pid = str(p.get("id") or "").strip()
+                pname = re.sub(r"\s+", " ", str(p.get("name") or "").strip())[:120]
+                if not pname or is_placeholder_name(pname, external_id=psid, platform="messenger"):
+                    continue
+                if pid == psid:
+                    matched_name = pname
+                    break
+                if pid and pid != clean_page_id and not fallback_name:
+                    fallback_name = pname
+            chosen = matched_name or fallback_name
+            if chosen:
+                parts = chosen.split(" ", 1)
+                return {
+                    "name": chosen,
+                    "first_name": parts[0][:60],
+                    "last_name": (parts[1][:60] if len(parts) > 1 else ""),
+                    "profile_pic": "",
+                    "source": "conversations_api",
+                }
+        return None
+    except Exception as exc:
+        errors.append(f"conversations: {exc}")
+        return None
+
+
 async def fetch_facebook_user_profile(
     psid: str,
     page_access_token: str,
     *,
+    page_id: str = "",
     graph_version: str = DEFAULT_GRAPH_VERSION,
     timeout: float = 4.5,
     http_client: httpx.AsyncClient | None = None,
+    error_out: list[str] | None = None,
 ) -> dict[str, str] | None:
     """Fetch a Facebook Messenger user's real account name via Meta Graph API.
 
-    Gracefully returns None if token is absent, permission is restricted, or Graph API times out.
+    1. Primary: `GET /{psid}?fields=first_name,last_name,profile_pic`
+       (Note: `name` is intentionally omitted because Graph API v19+ rejects `name`
+       on Messenger PSID User nodes with HTTP 400 #100.)
+    2. Fallback: `GET /{page_id}/conversations?user_id={psid}&fields=participants`
+       when `page_id` is configured and direct PSID lookup fails or returns empty.
     """
     clean_psid = (psid or "").strip()
     token = (page_access_token or "").strip()
     if not clean_psid or not token:
         return None
 
+    errors: list[str] = []
     url = f"https://graph.facebook.com/{graph_version}/{clean_psid}"
     params = {
-        "fields": "first_name,last_name,name,profile_pic",
+        "fields": "first_name,last_name,profile_pic",
         "access_token": token,
     }
 
     owns_client = http_client is None
     client = http_client or httpx.AsyncClient(timeout=timeout)
     try:
-        resp = await client.get(url, params=params)
-        if resp.status_code != 200:
-            logger.debug("FB profile lookup HTTP %s for PSID %s", resp.status_code, clean_psid[-6:])
-            return None
-        data = resp.json()
-        if not isinstance(data, dict):
-            return None
+        try:
+            resp = await client.get(url, params=params)
+            if resp.status_code == 200:
+                data = resp.json()
+                if isinstance(data, dict):
+                    first_name = str(data.get("first_name") or "").strip()
+                    last_name = str(data.get("last_name") or "").strip()
+                    full_name = str(data.get("name") or "").strip()
+                    if not full_name:
+                        full_name = " ".join(part for part in (first_name, last_name) if part).strip()
+                    full_name = re.sub(r"\s+", " ", full_name)[:120]
 
-        first_name = str(data.get("first_name") or "").strip()
-        last_name = str(data.get("last_name") or "").strip()
-        full_name = str(data.get("name") or "").strip()
-        if not full_name:
-            full_name = " ".join(part for part in (first_name, last_name) if part).strip()
-        full_name = re.sub(r"\s+", " ", full_name)[:120]
+                    if full_name and not is_placeholder_name(full_name, external_id=clean_psid, platform="messenger"):
+                        return {
+                            "name": full_name,
+                            "first_name": first_name[:60],
+                            "last_name": last_name[:60],
+                            "profile_pic": str(data.get("profile_pic") or "").strip()[:500],
+                            "source": "user_profile_api",
+                        }
+            else:
+                err_msg = _extract_graph_error(resp)
+                errors.append(f"psid: {err_msg}")
+                logger.debug("FB profile lookup %s for PSID %s", err_msg, clean_psid[-6:])
+        except Exception as exc:
+            errors.append(f"psid: {exc}")
+            logger.debug("FB profile lookup failed for PSID %s: %s", clean_psid[-6:], exc)
 
-        if not full_name or is_placeholder_name(full_name, external_id=clean_psid, platform="messenger"):
-            return None
+        # Fallback: Page Conversations API when messenger_page_id is configured
+        if (page_id or "").strip():
+            conv_profile = await _fetch_from_page_conversations(
+                client,
+                psid=clean_psid,
+                page_id=page_id,
+                token=token,
+                graph_version=graph_version,
+                errors=errors,
+            )
+            if conv_profile:
+                return conv_profile
 
-        return {
-            "name": full_name,
-            "first_name": first_name[:60],
-            "last_name": last_name[:60],
-            "profile_pic": str(data.get("profile_pic") or "").strip()[:500],
-        }
-    except Exception as exc:
-        logger.debug("FB profile lookup failed for PSID %s: %s", clean_psid[-6:], exc)
+        if error_out is not None and errors:
+            error_out.extend(errors)
         return None
     finally:
         if owns_client:
@@ -228,6 +334,7 @@ async def enrich_contact_identity(
     *,
     http_client: httpx.AsyncClient | None = None,
     fail_ttl_seconds: float = DEFAULT_FAIL_TTL_SECONDS,
+    force_refresh: bool = False,
 ) -> dict[str, Any]:
     """Upgrade placeholder contact names to real Facebook account names or formatted WhatsApp numbers."""
     if not contact:
@@ -254,30 +361,95 @@ async def enrich_contact_identity(
             return contact
 
         now = time.monotonic()
-        last_fail = _FB_PROFILE_FAIL_CACHE.get(external_id)
-        if last_fail is not None and (now - last_fail) < fail_ttl_seconds:
-            return contact
+        if not force_refresh:
+            last_fail = _FB_PROFILE_FAIL_CACHE.get(external_id)
+            if last_fail is not None and (now - last_fail) < fail_ttl_seconds:
+                return contact
 
+        page_id = (settings.get("messenger_page_id") or "").strip()
+        errors: list[str] = []
         profile = await fetch_facebook_user_profile(
             external_id,
             token,
+            page_id=page_id,
             http_client=http_client,
+            error_out=errors,
         )
         if profile and profile.get("name"):
             _FB_PROFILE_FAIL_CACHE.pop(external_id, None)
             updated = db.upsert_contact("messenger", external_id, profile["name"])
             try:
+                src = profile.get("source") or "graph_api"
                 db.add_webhook_log(
                     "messenger",
                     "profile_resolved",
                     200,
-                    f"Resolved Facebook account name: {profile['name']} (PSID ...{external_id[-6:]})",
+                    f"Resolved Facebook account name: {profile['name']} (PSID ...{external_id[-6:]}, via {src})",
                 )
             except Exception:
                 pass
             return updated
 
         _FB_PROFILE_FAIL_CACHE[external_id] = now
+        if errors:
+            try:
+                db.add_webhook_log(
+                    "messenger",
+                    "profile_lookup_failed",
+                    400,
+                    f"FB name lookup failed for PSID ...{external_id[-6:]}: {' | '.join(errors)[:260]}",
+                )
+            except Exception:
+                pass
         return contact
 
     return contact
+
+
+async def refresh_placeholder_messenger_names(
+    db: Any,
+    settings: dict[str, str],
+    *,
+    limit: int = 25,
+    http_client: httpx.AsyncClient | None = None,
+) -> dict[str, int]:
+    """Batch-refresh existing Messenger contacts whose display_name is still a placeholder."""
+    safe_limit = max(1, min(100, int(limit or 25)))
+    with db.connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM contacts
+            WHERE platform = 'messenger'
+            ORDER BY COALESCE(last_message_at, created_at) DESC
+            LIMIT ?
+            """,
+            (safe_limit * 2,),
+        ).fetchall()
+
+    checked = 0
+    resolved = 0
+    failed = 0
+    for r in rows:
+        contact = dict(r)
+        if not is_placeholder_name(
+            str(contact.get("display_name") or ""),
+            external_id=str(contact.get("external_id") or ""),
+            platform="messenger",
+        ):
+            continue
+        if checked >= safe_limit:
+            break
+        checked += 1
+        updated = await enrich_contact_identity(
+            db,
+            contact,
+            settings,
+            http_client=http_client,
+            force_refresh=True,
+        )
+        if updated.get("display_name") != contact.get("display_name"):
+            resolved += 1
+        else:
+            failed += 1
+
+    return {"checked": checked, "resolved": resolved, "failed": failed}

@@ -25,6 +25,7 @@ from app import (
     adaptive_memory,
     automation_status,
     broadcast_engine,
+    contact_profile,
     followup_engine,
     knowledge_gaps,
     ops_queues,
@@ -344,6 +345,26 @@ def create_intelligence_router(
     def get_audit_trail(limit: int = 30, _user: dict = Depends(require_auth)) -> dict[str, Any]:
         return ops_queues.list_ops_audit_trail(repo, limit=limit)
 
+    @router.post("/api/intelligence/contacts/refresh-fb-names")
+    async def refresh_fb_contact_names(
+        limit: int = 25,
+        admin: dict = Depends(require_admin),
+    ) -> dict[str, Any]:
+        stats = await contact_profile.refresh_placeholder_messenger_names(
+            repo,
+            repo.get_all_settings(masked=False),
+            limit=limit,
+        )
+        if hasattr(repo, "add_webhook_log"):
+            actor = str(admin.get("username") or "admin")
+            repo.add_webhook_log(
+                "system",
+                "fb_names_refresh",
+                200,
+                f"{actor} refreshed FB names: checked={stats['checked']}, resolved={stats['resolved']}, failed={stats['failed']}",
+            )
+        return {"ok": True, **stats}
+
     @router.post("/api/intelligence/broadcasts/preview")
     def preview_broadcast(
         payload: BroadcastPreviewPayload,
@@ -591,9 +612,10 @@ def create_intelligence_router(
     <div class="brand">
       <span class="brand-dot"></span>
       <h1>OmniAI Hub v2.0 — Intelligence & Knowledge Hub ({biz})</h1>
-      <span class="pill">v2.20</span>
+      <span class="pill">v2.21</span>
     </div>
     <div class="header-actions">
+      <button id="refresh-fb-btn" class="btn-ghost" type="button" onclick="refreshFbNames()">Sync FB Names</button>
       <button id="theme-toggle-btn" class="btn-ghost" type="button" onclick="toggleTheme()">Theme</button>
       <a class="back" href="/">&larr; Back to Dashboard</a>
     </div>
@@ -786,6 +808,17 @@ def create_intelligence_router(
       }} else {{
         const err = await r.json().catch(() => ({{}}));
         showToast(err.detail || 'Admin access required to run delivery recovery.');
+      }}
+    }}
+    async function refreshFbNames() {{
+      const r = await fetch('/api/intelligence/contacts/refresh-fb-names', {{ method: 'POST' }});
+      if (r.ok) {{
+        const j = await r.json();
+        showToast(`FB Names synced: resolved=${{j.resolved || 0}}/${{j.checked || 0}}`);
+        loadAll();
+      }} else {{
+        const err = await r.json().catch(() => ({{}}));
+        showToast(err.detail || 'Admin access required to sync Facebook names.');
       }}
     }}
     function toggleFeedbackFilter() {{
