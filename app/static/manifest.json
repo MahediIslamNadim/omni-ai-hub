@@ -1,0 +1,11 @@
+{
+  "name": "OmniAI Hub — Messaging Console",
+  "short_name": "OmniAI Hub",
+  "description": "Self-hosted WhatsApp & Facebook Messenger AI Auto-Reply Control Panel",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#070b14",
+  "theme_color": "#059669"
+}

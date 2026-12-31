@@ -1,0 +1,600 @@
+"""Production Health Doctor & Pre-Flight Readiness Engine (v2.26.0).
+
+Runs fast, read-only operational diagnostics across SQLite integrity, disk
+capacity, security posture, AI/LLM & Knowledge Base readiness, WhatsApp QR
+Bridge / Meta Cloud API / Messenger / Telegram channels, and recent delivery
+health — without ever exposing raw API keys, tokens, or secrets.
+"""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from app import __version__
+from app.config import COOKIE_SECURE, SECRET_FILE
+from app.database import Database, utc_now
+
+
+def _check(
+    check_id: str,
+    category: str,
+    title: str,
+    status: str,
+    detail: str,
+    fix_hint: str = "",
+) -> dict[str, str]:
+    return {
+        "id": check_id,
+        "category": category,
+        "title": title,
+        "status": status,  # "ok" | "warn" | "fail"
+        "detail": detail,
+        "fix_hint": fix_hint,
+    }
+
+
+def _probe_wa_qr_bridge(
+    bridge_url: str,
+    bridge_secret: str = "",
+    timeout: float = 2.0,
+) -> dict[str, Any]:
+    """Probe the local Node.js WhatsApp QR Bridge /status endpoint safely."""
+    url = (bridge_url or "http://127.0.0.1:3010").rstrip("/") + "/status"
+    headers: dict[str, str] = {}
+    if bridge_secret:
+        headers["X-Bridge-Secret"] = bridge_secret
+    try:
+        with httpx.Client(timeout=timeout) as client:
+            resp = client.get(url, headers=headers)
+        if resp.status_code == 200:
+            data = resp.json() if resp.content else {}
+            return {"reachable": True, "http_status": 200, "data": data}
+        return {
+            "reachable": True,
+            "http_status": resp.status_code,
+            "data": {},
+            "error": f"HTTP {resp.status_code}",
+        }
+    except Exception as exc:
+        return {
+            "reachable": False,
+            "http_status": 0,
+            "data": {},
+            "error": type(exc).__name__,
+        }
+
+
+def run_production_doctor(
+    db: Database,
+    *,
+    probe_bridge: bool = True,
+    bridge_timeout: float = 2.0,
+) -> dict[str, Any]:
+    """Execute full pre-flight production readiness diagnostics."""
+    checks: list[dict[str, str]] = []
+    settings = db.get_all_settings(masked=False)
+
+    # ------------------------------------------------------------------
+    # 1. Database & Disk Integrity
+    # ------------------------------------------------------------------
+    try:
+        with db.connect() as conn:
+            journal_mode = str(conn.execute("PRAGMA journal_mode;").fetchone()[0]).lower()
+            quick_check = str(conn.execute("PRAGMA quick_check;").fetchone()[0]).lower()
+            admin_count = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM admin_users WHERE role = 'admin' AND is_active = 1"
+                ).fetchone()[0]
+            )
+            kb_count = int(
+                conn.execute("SELECT COUNT(*) FROM knowledge_base").fetchone()[0]
+            )
+            paused_count = int(
+                conn.execute("SELECT COUNT(*) FROM contacts WHERE ai_paused = 1").fetchone()[0]
+            )
+            failed_24h = int(
+                conn.execute(
+                    """
+                    SELECT COUNT(*) FROM messages
+                    WHERE direction = 'outbound'
+                      AND status = 'failed'
+                      AND created_at >= datetime('now', '-24 hours')
+                    """
+                ).fetchone()[0]
+            )
+        db_size_mb = (
+            round(db.db_path.stat().st_size / (1024 * 1024), 2)
+            if db.db_path.exists()
+            else 0.0
+        )
+        if quick_check == "ok" and journal_mode == "wal":
+            checks.append(
+                _check(
+                    "db_integrity",
+                    "database",
+                    "SQLite Database & WAL Mode",
+                    "ok",
+                    f"Integrity OK, WAL mode active ({db_size_mb} MB).",
+                )
+            )
+        elif quick_check == "ok":
+            checks.append(
+                _check(
+                    "db_integrity",
+                    "database",
+                    "SQLite Database & WAL Mode",
+                    "warn",
+                    f"Integrity OK, but journal_mode is '{journal_mode}' instead of WAL ({db_size_mb} MB).",
+                    "Restart omni-ai-hub so Database.init_schema() re-enables WAL mode.",
+                )
+            )
+        else:
+            checks.append(
+                _check(
+                    "db_integrity",
+                    "database",
+                    "SQLite Database & WAL Mode",
+                    "fail",
+                    f"SQLite quick_check reported: {quick_check}",
+                    "Restore from latest backup in Team & Backups before continuing.",
+                )
+            )
+    except Exception as exc:
+        admin_count = 0
+        kb_count = 0
+        paused_count = 0
+        failed_24h = 0
+        checks.append(
+            _check(
+                "db_integrity",
+                "database",
+                "SQLite Database & WAL Mode",
+                "fail",
+                f"Database query error: {type(exc).__name__}",
+                "Verify file permissions on data/omni_ai_hub.db and restart the service.",
+            )
+        )
+
+    # Free disk space check
+    try:
+        disk_target = db.db_path.parent if db.db_path.parent.exists() else Path(".")
+        usage = shutil.disk_usage(disk_target)
+        free_gb = round(usage.free / (1024 ** 3), 2)
+        if free_gb < 0.5:
+            checks.append(
+                _check(
+                    "disk_space",
+                    "database",
+                    "VPS Disk Capacity",
+                    "fail",
+                    f"Critically low free disk space: {free_gb} GB remaining.",
+                    "Prune old backups or logs immediately to prevent SQLite write corruption.",
+                )
+            )
+        elif free_gb < 2.0:
+            checks.append(
+                _check(
+                    "disk_space",
+                    "database",
+                    "VPS Disk Capacity",
+                    "warn",
+                    f"Low free disk space: {free_gb} GB remaining.",
+                    "Run DB Maintenance cleanup in Team & Backups or expand VPS storage.",
+                )
+            )
+        else:
+            checks.append(
+                _check(
+                    "disk_space",
+                    "database",
+                    "VPS Disk Capacity",
+                    "ok",
+                    f"{free_gb} GB free space available on storage volume.",
+                )
+            )
+    except OSError:
+        checks.append(
+            _check(
+                "disk_space",
+                "database",
+                "VPS Disk Capacity",
+                "warn",
+                "Unable to inspect disk usage on this volume.",
+            )
+        )
+
+    # ------------------------------------------------------------------
+    # 2. Security & Auth Posture
+    # ------------------------------------------------------------------
+    if admin_count > 0:
+        checks.append(
+            _check(
+                "admin_account",
+                "security",
+                "Admin Account Initialized",
+                "ok",
+                f"{admin_count} active Admin account(s) configured.",
+            )
+        )
+    else:
+        checks.append(
+            _check(
+                "admin_account",
+                "security",
+                "Admin Account Initialized",
+                "fail",
+                "No active Admin user found.",
+                "Open the dashboard in your browser to complete First-Run Admin Setup.",
+            )
+        )
+
+    if COOKIE_SECURE:
+        checks.append(
+            _check(
+                "cookie_security",
+                "security",
+                "HTTPS Secure Session Cookies",
+                "ok",
+                "OMNI_COOKIE_SECURE=true (production HTTPS mode).",
+            )
+        )
+    else:
+        checks.append(
+            _check(
+                "cookie_security",
+                "security",
+                "HTTPS Secure Session Cookies",
+                "warn",
+                "OMNI_COOKIE_SECURE=false (HTTP/local mode).",
+                "Set OMNI_COOKIE_SECURE=true in .env when serving behind HTTPS Nginx on a VPS.",
+            )
+        )
+
+    has_meta_secret = bool((settings.get("meta_app_secret") or "").strip())
+    has_messenger = bool((settings.get("messenger_page_id") or "").strip()) and bool(
+        (settings.get("messenger_page_token") or "").strip()
+    )
+    wa_provider = (settings.get("whatsapp_provider") or "cloud_api").strip().lower()
+    if has_meta_secret:
+        checks.append(
+            _check(
+                "meta_hmac",
+                "security",
+                "Meta Webhook HMAC Verification",
+                "ok",
+                "Meta App Secret is configured for X-Hub-Signature-256 verification.",
+            )
+        )
+    elif has_messenger or wa_provider == "cloud_api":
+        checks.append(
+            _check(
+                "meta_hmac",
+                "security",
+                "Meta Webhook HMAC Verification",
+                "warn",
+                "Meta App Secret is empty — inbound Meta webhooks cannot verify HMAC signatures.",
+                "Add your Meta App Secret under Meta Channels -> Webhook Security.",
+            )
+        )
+    else:
+        checks.append(
+            _check(
+                "meta_hmac",
+                "security",
+                "Meta Webhook HMAC Verification",
+                "ok",
+                "Not required while using Phone QR Bridge without Meta Cloud webhooks.",
+            )
+        )
+
+    secret_exists = SECRET_FILE.exists()
+    checks.append(
+        _check(
+            "instance_secret",
+            "security",
+            "Encryption Key Persistence",
+            "ok" if secret_exists else "warn",
+            "Persistent instance secret key present on disk."
+            if secret_exists
+            else "Using environment APP_SECRET_KEY or ephemeral secret.",
+            "" if secret_exists else "Ensure APP_SECRET_KEY or data/.instance_secret is persisted across restarts.",
+        )
+    )
+
+    # ------------------------------------------------------------------
+    # 3. AI & Knowledge Base Readiness
+    # ------------------------------------------------------------------
+    ai_enabled = (settings.get("ai_enabled") or "true").lower() == "true"
+    llm_url = (settings.get("llm_base_url") or "").strip()
+    llm_model = (settings.get("llm_model") or "").strip()
+    if ai_enabled and llm_url and llm_model:
+        checks.append(
+            _check(
+                "primary_llm",
+                "ai",
+                "Primary AI & LLM Engine",
+                "ok",
+                f"Master AI ON — Model '{llm_model}' configured.",
+            )
+        )
+    elif not ai_enabled:
+        checks.append(
+            _check(
+                "primary_llm",
+                "ai",
+                "Primary AI & LLM Engine",
+                "warn",
+                "Master AI auto-reply switch is currently PAUSED.",
+                "Enable the Master AI toggle in the top bar or /intelligence to resume auto-replies.",
+            )
+        )
+    else:
+        checks.append(
+            _check(
+                "primary_llm",
+                "ai",
+                "Primary AI & LLM Engine",
+                "fail",
+                "Primary LLM Base URL or Model name is missing.",
+                "Configure a provider preset under Automation & Models.",
+            )
+        )
+
+    fb_enabled = (settings.get("llm_fallback_enabled") or "false").lower() == "true"
+    fb_url = (settings.get("llm_fallback_base_url") or "").strip()
+    fb_model = (settings.get("llm_fallback_model") or "").strip()
+    if fb_enabled and fb_url and fb_model:
+        checks.append(
+            _check(
+                "fallback_llm",
+                "ai",
+                "Secondary Auto-Fallback LLM",
+                "ok",
+                f"Backup model '{fb_model}' armed for automatic failover.",
+            )
+        )
+    else:
+        checks.append(
+            _check(
+                "fallback_llm",
+                "ai",
+                "Secondary Auto-Fallback LLM",
+                "warn",
+                "No secondary fallback LLM enabled.",
+                "Enable a backup LLM (e.g., Groq or Gemini) in Automation & Models for zero-downtime replies.",
+            )
+        )
+
+    if kb_count > 0:
+        checks.append(
+            _check(
+                "knowledge_base",
+                "ai",
+                "Knowledge Base Coverage",
+                "ok",
+                f"{kb_count} Knowledge Base entries indexed for grounded replies.",
+            )
+        )
+    else:
+        checks.append(
+            _check(
+                "knowledge_base",
+                "ai",
+                "Knowledge Base Coverage",
+                "warn",
+                "Knowledge Base is empty (0 entries).",
+                "Add services, prices, and FAQs under Knowledge Base or load the Clinic Preset.",
+            )
+        )
+
+    # ------------------------------------------------------------------
+    # 4. Channels & Bridges (WhatsApp QR Bridge / Cloud API / Messenger / Telegram)
+    # ------------------------------------------------------------------
+    bridge_url = (settings.get("whatsapp_qr_bridge_url") or "http://127.0.0.1:3010").strip()
+    bridge_secret = (settings.get("whatsapp_qr_bridge_secret") or "").strip()
+    if wa_provider == "qr_bridge":
+        if probe_bridge:
+            probe = _probe_wa_qr_bridge(bridge_url, bridge_secret, timeout=bridge_timeout)
+            if not probe["reachable"]:
+                checks.append(
+                    _check(
+                        "whatsapp_channel",
+                        "channels",
+                        "WhatsApp Phone QR Bridge",
+                        "fail",
+                        f"QR Bridge offline at {bridge_url} ({probe.get('error', 'unreachable')}).",
+                        "Install/start Node.js bridge service: sudo systemctl enable --now omni-wa-qr-bridge",
+                    )
+                )
+            elif probe["http_status"] != 200:
+                checks.append(
+                    _check(
+                        "whatsapp_channel",
+                        "channels",
+                        "WhatsApp Phone QR Bridge",
+                        "fail",
+                        f"QR Bridge returned {probe.get('error', 'HTTP error')}.",
+                        "Check X-Bridge-Secret match and inspect: sudo journalctl -u omni-wa-qr-bridge -n 30",
+                    )
+                )
+            else:
+                b_data = probe["data"] or {}
+                b_status = str(b_data.get("status") or "unknown").lower()
+                if b_status == "connected" or b_data.get("connected") is True:
+                    phone = b_data.get("phone") or b_data.get("me") or "linked phone"
+                    checks.append(
+                        _check(
+                            "whatsapp_channel",
+                            "channels",
+                            "WhatsApp Phone QR Bridge",
+                            "ok",
+                            f"Bridge online & WhatsApp connected ({phone}).",
+                        )
+                    )
+                else:
+                    checks.append(
+                        _check(
+                            "whatsapp_channel",
+                            "channels",
+                            "WhatsApp Phone QR Bridge",
+                            "warn",
+                            f"Bridge online, waiting for phone link (status: {b_status}).",
+                            "Open /whatsapp-qr and scan the live QR code with WhatsApp Linked Devices.",
+                        )
+                    )
+        else:
+            checks.append(
+                _check(
+                    "whatsapp_channel",
+                    "channels",
+                    "WhatsApp Phone QR Bridge",
+                    "ok",
+                    f"Configured in Phone QR Bridge mode ({bridge_url}; live probe skipped).",
+                )
+            )
+    else:
+        wa_phone_id = (settings.get("whatsapp_phone_number_id") or "").strip()
+        wa_token = (settings.get("whatsapp_access_token") or "").strip()
+        if wa_phone_id and wa_token:
+            checks.append(
+                _check(
+                    "whatsapp_channel",
+                    "channels",
+                    "WhatsApp Cloud API",
+                    "ok",
+                    "WhatsApp Phone Number ID and System User Access Token configured.",
+                )
+            )
+        else:
+            checks.append(
+                _check(
+                    "whatsapp_channel",
+                    "channels",
+                    "WhatsApp Cloud API",
+                    "warn",
+                    "WhatsApp Cloud API credentials are incomplete.",
+                    "Add Phone Number ID + Access Token in Meta Channels, or switch Engine to Phone QR Bridge.",
+                )
+            )
+
+    if has_messenger:
+        checks.append(
+            _check(
+                "messenger_channel",
+                "channels",
+                "Facebook Page Messenger",
+                "ok",
+                "Facebook Page ID and Page Access Token configured.",
+            )
+        )
+    else:
+        checks.append(
+            _check(
+                "messenger_channel",
+                "channels",
+                "Facebook Page Messenger",
+                "warn",
+                "Facebook Messenger Page credentials not configured.",
+                "Add Page ID & Page Access Token in Meta Channels to enable Messenger replies.",
+            )
+        )
+
+    tg_enabled = (settings.get("telegram_alerts_enabled") or "false").lower() == "true"
+    tg_ready = bool((settings.get("telegram_bot_token") or "").strip()) and bool(
+        (settings.get("telegram_chat_id") or "").strip()
+    )
+    if tg_enabled and tg_ready:
+        checks.append(
+            _check(
+                "telegram_alerts",
+                "channels",
+                "Telegram Admin Alerts & Watchdog",
+                "ok",
+                "Telegram Bot alerts and remote command center credentials active.",
+            )
+        )
+    else:
+        checks.append(
+            _check(
+                "telegram_alerts",
+                "channels",
+                "Telegram Admin Alerts & Watchdog",
+                "warn",
+                "Telegram Admin alerts are disabled or missing Bot Token/Chat ID.",
+                "Enable Telegram Alerts in Meta Channels for instant handoff, order, and VPS incident alerts.",
+            )
+        )
+
+    # ------------------------------------------------------------------
+    # 5. Delivery & Queue Operations
+    # ------------------------------------------------------------------
+    if failed_24h == 0:
+        checks.append(
+            _check(
+                "outbound_delivery",
+                "operations",
+                "24h Outbound Delivery Health",
+                "ok",
+                f"0 failed outbound messages in the last 24h ({paused_count} chat(s) currently AI-paused).",
+            )
+        )
+    elif failed_24h <= 5:
+        checks.append(
+            _check(
+                "outbound_delivery",
+                "operations",
+                "24h Outbound Delivery Health",
+                "warn",
+                f"{failed_24h} failed outbound message(s) in the last 24h ({paused_count} AI-paused).",
+                "Inspect the Delivery Recovery Queue in /intelligence -> Queues & Feedback.",
+            )
+        )
+    else:
+        checks.append(
+            _check(
+                "outbound_delivery",
+                "operations",
+                "24h Outbound Delivery Health",
+                "fail",
+                f"High outbound failure count: {failed_24h} failed messages in the last 24h.",
+                "Verify WhatsApp/Messenger tokens or QR bridge status and run Delivery Recovery.",
+            )
+        )
+
+    # ------------------------------------------------------------------
+    # Score & Overall Grade
+    # ------------------------------------------------------------------
+    ok_count = sum(1 for c in checks if c["status"] == "ok")
+    warn_count = sum(1 for c in checks if c["status"] == "warn")
+    fail_count = sum(1 for c in checks if c["status"] == "fail")
+    total = len(checks) or 1
+    score = round(((ok_count * 1.0) + (warn_count * 0.5)) / total * 100)
+
+    core_fail = any(
+        c["status"] == "fail" and c["id"] in {"db_integrity", "disk_space", "admin_account", "primary_llm"}
+        for c in checks
+    )
+    if core_fail or score < 50:
+        overall_status = "critical"
+    elif fail_count > 0 or score < 80:
+        overall_status = "degraded"
+    else:
+        overall_status = "healthy"
+
+    return {
+        "version": __version__,
+        "checked_at": utc_now(),
+        "status": overall_status,
+        "score": score,
+        "summary": {
+            "ok": ok_count,
+            "warn": warn_count,
+            "fail": fail_count,
+            "total": len(checks),
+        },
+        "checks": checks,
+    }

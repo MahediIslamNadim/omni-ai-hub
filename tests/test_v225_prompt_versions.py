@@ -167,7 +167,7 @@ def test_retention_pruning_and_intelligence_ui_card(tmp_path: Path) -> None:
     # Verify /intelligence HTML renders the new Prompt Version History card
     r_ui = client.get("/intelligence")
     assert r_ui.status_code == 200
-    assert "v2.25" in r_ui.text
+    assert "v2.2" in r_ui.text
     assert "AI Prompt Version History &amp; 1-Click Rollback" in r_ui.text
     assert 'id="prompt-ver-list"' in r_ui.text
     assert "savePromptSnapshot()" in r_ui.text
