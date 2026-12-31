@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from . import prompt_shield
 from .model_registry import llm_circuit_breaker
 
 logger = logging.getLogger("omni_ai_hub.llm")
@@ -96,7 +97,7 @@ def build_system_prompt(
         for item in relevant_kb:
             kb_lines.append(f"- [{item.get('category', 'General')}] {item['title']}: {item['content']}")
         sections.append("\n".join(kb_lines))
-    return "\n\n".join(s for s in sections if s)
+    return prompt_shield.harden_system_prompt("\n\n".join(s for s in sections if s))
 
 
 LLM_PROVIDER_PRESETS: list[dict[str, Any]] = [
@@ -635,7 +636,14 @@ async def generate_ai_reply(
     started = time.perf_counter()
 
     try:
-        effective_user_message = user_message
+        effective_user_message, shield_res = prompt_shield.sanitize_untrusted_user_message(user_message)
+        if shield_res.flagged:
+            logger.warning(
+                "Prompt-injection attempt detected (severity=%s, score=%d, categories=%s)",
+                shield_res.severity,
+                shield_res.risk_score,
+                ",".join(shield_res.categories),
+            )
         effective_media_items = media_items
         transcript_text = ""
         stt_fallback_note = ""
