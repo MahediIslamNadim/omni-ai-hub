@@ -16,7 +16,7 @@ import httpx
 
 from app import __version__
 from app.config import COOKIE_SECURE, SECRET_FILE
-from app import backup_manager, handoff, log_shield, model_registry, prompt_shield, quota_guard, reply_cache, reply_guardrail, security
+from app import backup_manager, db_maintenance, handoff, log_shield, model_registry, prompt_shield, quota_guard, reply_cache, reply_guardrail, security
 from app.database import Database, utc_now
 
 
@@ -236,6 +236,30 @@ def run_production_doctor(
                 "warn",
                 f"Unable to audit SQLite backups ({type(exc).__name__}).",
                 "Verify permissions on data/backups/ and run 'venv/bin/python scripts/vps_backup.py'.",
+            )
+        )
+
+    try:
+        wal_audit = db_maintenance.audit_storage_and_wal(db)
+        checks.append(
+            _check(
+                "wal_and_storage_bloat",
+                "database",
+                "SQLite WAL Bloat & Log Retention",
+                wal_audit["status"],
+                wal_audit["detail"],
+                wal_audit["fix_hint"],
+            )
+        )
+    except Exception as exc:
+        checks.append(
+            _check(
+                "wal_and_storage_bloat",
+                "database",
+                "SQLite WAL Bloat & Log Retention",
+                "warn",
+                f"Unable to audit SQLite WAL/storage bloat ({type(exc).__name__}).",
+                "Run 'venv/bin/python scripts/vps_maintenance.py --audit-only' to inspect storage.",
             )
         )
 
