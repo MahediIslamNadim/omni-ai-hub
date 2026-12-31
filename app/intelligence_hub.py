@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 
 from app import (
     adaptive_memory,
+    appointment_reminders,
     automation_status,
     broadcast_engine,
     contact_profile,
@@ -61,6 +62,10 @@ class BroadcastSendPayload(BroadcastPreviewPayload):
 
 class AutomationTogglePayload(BaseModel):
     enabled: bool
+
+
+class AppointmentStatusPayload(BaseModel):
+    status: str = Field(..., max_length=24)
 
 
 def create_intelligence_router(
@@ -365,6 +370,46 @@ def create_intelligence_router(
             )
         return {"ok": True, **stats}
 
+    @router.get("/api/intelligence/appointments")
+    def get_upcoming_appointments(limit: int = 40, _user: dict = Depends(require_auth)) -> dict[str, Any]:
+        return ops_queues.list_upcoming_appointments(repo, limit=limit)
+
+    @router.patch("/api/intelligence/appointments/{lead_id}/status")
+    def patch_appointment_status(
+        lead_id: int,
+        payload: AppointmentStatusPayload,
+        user: dict = Depends(require_auth),
+    ) -> dict[str, Any]:
+        try:
+            res = ops_queues.update_appointment_status(
+                repo,
+                lead_id,
+                payload.status,
+                actor=str(user.get("username") or "staff"),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        return {"ok": True, **res}
+
+    @router.post("/api/intelligence/appointments/run-reminders")
+    async def run_appointment_reminders_now(
+        request: Request,
+        admin: dict = Depends(require_admin),
+    ) -> dict[str, Any]:
+        realtime = getattr(request.app.state, "realtime", None)
+        stats = await appointment_reminders.process_appointment_reminders(repo, realtime=realtime)
+        if hasattr(repo, "add_webhook_log"):
+            actor = str(admin.get("username") or "admin")
+            repo.add_webhook_log(
+                "system",
+                "manual_reminder_run",
+                200,
+                f"{actor} triggered pre-visit reminders: sent={stats.get('reminders_sent', 0)}, roster={stats.get('roster_sent', False)}",
+            )
+        return {"ok": True, **stats}
+
     @router.post("/api/intelligence/broadcasts/preview")
     def preview_broadcast(
         payload: BroadcastPreviewPayload,
@@ -612,7 +657,7 @@ def create_intelligence_router(
     <div class="brand">
       <span class="brand-dot"></span>
       <h1>OmniAI Hub v2.0 — Intelligence & Knowledge Hub ({biz})</h1>
-      <span class="pill">v2.21</span>
+      <span class="pill">v2.22</span>
     </div>
     <div class="header-actions">
       <button id="refresh-fb-btn" class="btn-ghost" type="button" onclick="refreshFbNames()">Sync FB Names</button>
@@ -654,6 +699,14 @@ def create_intelligence_router(
         </div>
       </div>
       <div id="auto-health-grid" class="engine-grid"><div class="empty">Loading automation telemetry...</div></div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Clinic Appointment Roster & Pre-Visit Reminders <span id="appt-roster-badge" class="pill">Loading...</span></h2>
+        <button class="btn" type="button" onclick="runAppointmentReminders()">Run Pre-Visit Reminders Now</button>
+      </div>
+      <div id="appt-roster-list" class="empty">Loading active clinic appointments...</div>
     </section>
 
     <div class="grid-2">
@@ -821,6 +874,31 @@ def create_intelligence_router(
         showToast(err.detail || 'Admin access required to sync Facebook names.');
       }}
     }}
+    async function runAppointmentReminders() {{
+      const r = await fetch('/api/intelligence/appointments/run-reminders', {{ method: 'POST' }});
+      if (r.ok) {{
+        const j = await r.json();
+        showToast(`Pre-visit reminders processed: sent=${{j.reminders_sent || 0}}`);
+        loadAll();
+      }} else {{
+        const err = await r.json().catch(() => ({{}}));
+        showToast(err.detail || 'Admin access required to run reminders.');
+      }}
+    }}
+    async function setAppointmentStatus(leadId, status) {{
+      const r = await fetch('/api/intelligence/appointments/' + leadId + '/status', {{
+        method: 'PATCH',
+        headers: {{ 'Content-Type': 'application/json' }},
+        body: JSON.stringify({{ status }})
+      }});
+      if (r.ok) {{
+        showToast(`Appointment #${{leadId}} marked ${{status}}.`);
+        loadAll();
+      }} else {{
+        const err = await r.json().catch(() => ({{}}));
+        showToast(err.detail || 'Could not update appointment status.');
+      }}
+    }}
     function toggleFeedbackFilter() {{
       window.__lowRatingOnly = !window.__lowRatingOnly;
       const btn = document.getElementById('fb-filter-btn');
@@ -899,9 +977,10 @@ def create_intelligence_router(
     }}
     async function loadAll() {{
       const fbUrl = window.__lowRatingOnly ? '/api/intelligence/patient-feedback?max_rating=2' : '/api/intelligence/patient-feedback';
-      const [opsRes, healthRes, slaRes, fbRes, retryRes, auditRes, gapRes, bcRes, qaRes, fupRes] = await Promise.all([
+      const [opsRes, healthRes, apptRes, slaRes, fbRes, retryRes, auditRes, gapRes, bcRes, qaRes, fupRes] = await Promise.all([
         fetch('/api/intelligence/ops-summary'),
         fetch('/api/intelligence/automations/health'),
+        fetch('/api/intelligence/appointments'),
         fetch('/api/intelligence/sla-queue'),
         fetch(fbUrl),
         fetch('/api/intelligence/retry-queue'),
@@ -949,6 +1028,35 @@ def create_intelligence_router(
               </div>
             </div>`;
         }}).join('');
+      }}
+      if (apptRes.ok) {{
+        const ap = await apptRes.json();
+        const sum = ap.summary || {{}};
+        const badge = document.getElementById('appt-roster-badge');
+        badge.textContent = sum.total_active ? `${{sum.today_count}} today · ${{sum.tomorrow_count}} tomorrow · ${{sum.total_active}} active` : 'No Active Bookings';
+        badge.className = sum.today_count > 0 ? 'pill pill-ok' : 'pill pill-muted';
+        const el = document.getElementById('appt-roster-list');
+        const list = ap.appointments || [];
+        if (!list.length) {{
+          el.innerHTML = '<div class="empty">No active clinic appointments scheduled right now.</div>';
+        }} else {{
+          el.innerHTML = list.slice(0, 12).map(a => {{
+            const bCls = a.bucket === 'today' ? 'pill pill-ok' : (a.bucket === 'tomorrow' ? 'pill pill-warn' : 'pill pill-muted');
+            const remTxt = (a.reminders_sent || []).length ? `Reminders: ${{esc(a.reminders_sent.join(', '))}}` : 'No reminder sent yet';
+            return `
+              <div class="item">
+                <div class="meta">
+                  <span><b>#${{a.lead_id}} ${{esc(a.customer_name)}}</b> ${{a.phone ? '· ' + esc(a.phone) : ''}} (${{esc(a.platform)}})</span>
+                  <span class="${{bCls}}">${{esc((a.bucket || 'upcoming').toUpperCase())}}${{a.visit_date ? ' · ' + esc(a.visit_date) : ''}}</span>
+                </div>
+                <div class="item-a">${{esc(a.notes || a.product || 'Clinic appointment')}} · <b>${{esc(a.status)}}</b> · ${{remTxt}}</div>
+                <div class="row-actions">
+                  ${{a.status !== 'confirmed' ? `<button class="btn-ghost" type="button" onclick="setAppointmentStatus(${{a.lead_id}}, 'confirmed')">Confirm</button>` : ''}}
+                  <button class="btn-ok" type="button" onclick="setAppointmentStatus(${{a.lead_id}}, 'completed')">Mark Completed</button>
+                </div>
+              </div>`;
+          }}).join('');
+        }}
       }}
       if (slaRes.ok) {{
         const sla = await slaRes.json();

@@ -1,4 +1,4 @@
-"""Live SLA Queue, Patient Feedback, Delivery Recovery & Ops Audit Helpers (v2.20.0).
+"""Live SLA Queue, Appointment Roster, Patient Feedback, Delivery Recovery & Ops Audit Helpers (v2.22.0).
 
 Provides read-only queue inspection and 1-click actions for:
   - Human-Takeover AI-paused SLA queue & manual resume
@@ -9,8 +9,11 @@ Provides read-only queue inspection and 1-click actions for:
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
+
+from app import appointment_reminders
 
 
 def _table_exists(conn: Any, table_name: str) -> bool:
@@ -292,7 +295,7 @@ def list_ops_audit_trail(db: Any, *, limit: int = 30) -> dict[str, Any]:
             SELECT id, platform, event_type, status_code, summary, created_at
             FROM webhook_logs
             WHERE platform = 'system'
-               OR event_type IN ('automation_toggle', 'sla_manual_resume', 'manual_retry_run')
+               OR event_type IN ('automation_toggle', 'sla_manual_resume', 'manual_retry_run', 'fb_names_refresh', 'appointment_status_update', 'manual_reminder_run')
             ORDER BY id DESC
             LIMIT ?
             """,
@@ -311,3 +314,159 @@ def list_ops_audit_trail(db: Any, *, limit: int = 30) -> dict[str, Any]:
         for r in rows
     ]
     return {"events": events, "count": len(events)}
+
+
+_VALID_APPT_STATUSES = ("new", "confirmed", "completed", "cancelled")
+
+
+def list_upcoming_appointments(
+    db: Any,
+    *,
+    limit: int = 40,
+    now_utc: datetime | None = None,
+) -> dict[str, Any]:
+    """Return active clinic appointments grouped/sorted by parsed visit date with reminder status."""
+    safe_limit = max(1, min(100, int(limit or 40)))
+    settings = db.get_all_settings(masked=True)
+    tz_name = (settings.get("business_hours_tz") or "Asia/Dhaka").strip()
+    try:
+        tz = ZoneInfo(tz_name)
+    except Exception:
+        tz = ZoneInfo("Asia/Dhaka")
+
+    ref_utc = now_utc or datetime.now(timezone.utc)
+    if ref_utc.tzinfo is None:
+        ref_utc = ref_utc.replace(tzinfo=timezone.utc)
+    today_local = ref_utc.astimezone(tz).date()
+    tomorrow_local = today_local + timedelta(days=1)
+
+    items: list[dict[str, Any]] = []
+    reminders_by_lead: dict[int, list[str]] = {}
+
+    with db.connect() as conn:
+        if _table_exists(conn, "appointment_reminder_log"):
+            rem_rows = conn.execute(
+                "SELECT lead_id, reminder_kind, status FROM appointment_reminder_log WHERE status = 'sent'"
+            ).fetchall()
+            for rr in rem_rows:
+                lid = int(rr["lead_id"])
+                reminders_by_lead.setdefault(lid, []).append(str(rr["reminder_kind"]))
+
+        rows = conn.execute(
+            """
+            SELECT
+                l.id, l.contact_id, l.platform, l.customer_name, l.phone,
+                l.address, l.product, l.notes, l.status, l.created_at,
+                c.display_name, c.external_id
+            FROM leads l
+            LEFT JOIN contacts c ON c.id = l.contact_id
+            WHERE l.lead_type = 'appointment'
+              AND l.status IN ('new', 'confirmed')
+            ORDER BY l.id DESC
+            LIMIT ?
+            """,
+            (safe_limit,),
+        ).fetchall()
+
+    for r in rows:
+        created_dt = appointment_reminders._parse_iso(str(r["created_at"] or "")) or ref_utc
+        created_local = created_dt.astimezone(tz)
+        combined_text = " ".join(
+            part for part in (str(r["notes"] or ""), str(r["product"] or "")) if part
+        )
+        visit_dt = appointment_reminders.parse_visit_date(combined_text, created_local)
+
+        if visit_dt is None:
+            bucket = "unscheduled"
+            sort_rank = 3
+            visit_iso = ""
+        elif visit_dt == today_local:
+            bucket = "today"
+            sort_rank = 0
+            visit_iso = visit_dt.isoformat()
+        elif visit_dt == tomorrow_local:
+            bucket = "tomorrow"
+            sort_rank = 1
+            visit_iso = visit_dt.isoformat()
+        elif visit_dt > tomorrow_local:
+            bucket = "upcoming"
+            sort_rank = 2
+            visit_iso = visit_dt.isoformat()
+        else:
+            bucket = "past"
+            sort_rank = 4
+            visit_iso = visit_dt.isoformat()
+
+        lid = int(r["id"])
+        sent_kinds = sorted(set(reminders_by_lead.get(lid, [])))
+        name = (
+            str(r["customer_name"] or "").strip()
+            or str(r["display_name"] or "").strip()
+            or str(r["external_id"] or "").strip()
+            or f"Patient #{lid}"
+        )
+        items.append(
+            {
+                "lead_id": lid,
+                "contact_id": r["contact_id"],
+                "customer_name": name,
+                "phone": str(r["phone"] or ""),
+                "platform": str(r["platform"] or "whatsapp"),
+                "product": str(r["product"] or ""),
+                "notes": str(r["notes"] or ""),
+                "status": str(r["status"] or "new"),
+                "visit_date": visit_iso,
+                "bucket": bucket,
+                "reminders_sent": sent_kinds,
+                "created_at": str(r["created_at"] or ""),
+                "_sort_rank": sort_rank,
+            }
+        )
+
+    items.sort(key=lambda x: (x["_sort_rank"], x["visit_date"] or "9999-99-99", -x["lead_id"]))
+    for item in items:
+        item.pop("_sort_rank", None)
+
+    return {
+        "today_date": today_local.isoformat(),
+        "summary": {
+            "total_active": len(items),
+            "today_count": sum(1 for i in items if i["bucket"] == "today"),
+            "tomorrow_count": sum(1 for i in items if i["bucket"] == "tomorrow"),
+            "upcoming_count": sum(1 for i in items if i["bucket"] == "upcoming"),
+            "reminders_sent_count": sum(len(i["reminders_sent"]) for i in items),
+        },
+        "appointments": items,
+        "count": len(items),
+    }
+
+
+def update_appointment_status(
+    db: Any,
+    lead_id: int,
+    status: str,
+    *,
+    actor: str = "staff",
+) -> dict[str, Any]:
+    """Update an appointment lead status (new/confirmed/completed/cancelled) with audit log."""
+    clean_status = (status or "").strip().lower()
+    if clean_status not in _VALID_APPT_STATUSES:
+        raise ValueError(f"Invalid status '{clean_status}'. Expected one of: {', '.join(_VALID_APPT_STATUSES)}")
+
+    updated = db.update_lead(lead_id, status=clean_status)
+    if not updated:
+        raise KeyError(f"Appointment lead #{lead_id} not found.")
+
+    if hasattr(db, "add_webhook_log"):
+        db.add_webhook_log(
+            "system",
+            "appointment_status_update",
+            200,
+            f"{actor} marked appointment #{lead_id} ({updated.get('customer_name') or 'Patient'}) as {clean_status}",
+        )
+
+    return {
+        "lead_id": int(lead_id),
+        "customer_name": updated.get("customer_name") or "",
+        "status": updated.get("status") or clean_status,
+    }
