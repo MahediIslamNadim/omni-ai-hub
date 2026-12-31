@@ -1,4 +1,4 @@
-"""Customer Intelligence, Automation Health & Toggles, Knowledge-Gap & Broadcast Studio Router (v2.18).
+"""Customer Intelligence, Automation Health, SLA Queue, Feedback & Broadcast Studio Router (v2.19).
 
 Exposes REST APIs and a standalone Premium SaaS Web UI (/intelligence) for:
   - Per-contact long-term memory dossiers & Hot/Warm/Cold lead scoring
@@ -7,6 +7,7 @@ Exposes REST APIs and a standalone Premium SaaS Web UI (/intelligence) for:
   - Automated Knowledge-Gap listing, on-demand scanning, and 1-click promotion to KB
   - Interactive Targeted Broadcast Studio (Dry-Run Preview, Safe Dispatch & History)
   - Unified Automation Health Grid with Live Per-Engine & Master AI Toggle Controls
+  - Live Human-Takeover SLA Queue (1-click Resume AI) & Patient Care Ratings Wall
   - Live Ops & Intelligence KPI summary synced with Light & Midnight Obsidian Dark mode
 """
 
@@ -19,7 +20,14 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
-from app import adaptive_memory, automation_status, broadcast_engine, followup_engine, knowledge_gaps
+from app import (
+    adaptive_memory,
+    automation_status,
+    broadcast_engine,
+    followup_engine,
+    knowledge_gaps,
+    ops_queues,
+)
 
 
 class MemoryPatchPayload(BaseModel):
@@ -57,7 +65,7 @@ def create_intelligence_router(
     require_auth: Callable[..., Any],
     require_admin: Callable[..., Any],
 ) -> APIRouter:
-    """Create the Intelligence, Automation Health, Knowledge-Gap & Broadcast Control Panel router."""
+    """Create the Intelligence, Automation Health, SLA Queue, Feedback & Broadcast router."""
     router = APIRouter(tags=["intelligence-v2"])
 
     @router.get("/api/intelligence/contacts/{contact_id}/dossier")
@@ -285,6 +293,30 @@ def create_intelligence_router(
             raise HTTPException(status_code=400, detail=str(exc))
         return {"ok": True, **res}
 
+    @router.get("/api/intelligence/sla-queue")
+    def get_sla_queue(limit: int = 50, _user: dict = Depends(require_auth)) -> dict[str, Any]:
+        return ops_queues.list_paused_sla_queue(repo, limit=limit)
+
+    @router.post("/api/intelligence/sla-queue/{contact_id}/resume")
+    def resume_sla_contact(contact_id: int, user: dict = Depends(require_auth)) -> dict[str, Any]:
+        try:
+            res = ops_queues.resume_contact_ai(
+                repo,
+                contact_id,
+                actor=str(user.get("username") or "staff"),
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        return {"ok": True, **res}
+
+    @router.get("/api/intelligence/patient-feedback")
+    def get_patient_feedback(
+        limit: int = 30,
+        max_rating: int | None = None,
+        _user: dict = Depends(require_auth),
+    ) -> dict[str, Any]:
+        return ops_queues.list_patient_feedback(repo, limit=limit, max_rating=max_rating)
+
     @router.post("/api/intelligence/broadcasts/preview")
     def preview_broadcast(
         payload: BroadcastPreviewPayload,
@@ -426,8 +458,9 @@ def create_intelligence_router(
     }}
     .pill-warn {{ background: var(--warn-soft); color: var(--warn); }}
     .pill-ok {{ background: var(--success-soft); color: var(--success); }}
+    .pill-danger {{ background: var(--danger-soft); color: var(--danger); }}
     .pill-muted {{ background: var(--surface-soft); color: var(--muted); border: 1px solid var(--border); }}
-    .header-actions {{ display: flex; align-items: center; gap: 10px; }}
+    .header-actions {{ display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }}
     a.back, .btn-ghost {{
       color: var(--text); background: var(--surface-soft); border: 1px solid var(--border);
       border-radius: 8px; padding: 7px 12px; text-decoration: none; font-weight: 600;
@@ -472,7 +505,7 @@ def create_intelligence_router(
       background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
       padding: 20px; box-shadow: var(--shadow);
     }}
-    .card + .card {{ margin-top: 18px; }}
+    .card + .card, .grid-2 + .card {{ margin-top: 18px; }}
     .card-head {{
       display: flex; justify-content: space-between; align-items: center; gap: 10px;
       margin-bottom: 14px; flex-wrap: wrap;
@@ -531,7 +564,7 @@ def create_intelligence_router(
     <div class="brand">
       <span class="brand-dot"></span>
       <h1>OmniAI Hub v2.0 — Intelligence & Knowledge Hub ({biz})</h1>
-      <span class="pill">v2.18</span>
+      <span class="pill">v2.19</span>
     </div>
     <div class="header-actions">
       <button id="theme-toggle-btn" class="btn-ghost" type="button" onclick="toggleTheme()">Theme</button>
@@ -573,6 +606,22 @@ def create_intelligence_router(
       </div>
       <div id="auto-health-grid" class="engine-grid"><div class="empty">Loading automation telemetry...</div></div>
     </section>
+
+    <div class="grid-2">
+      <section class="card">
+        <div class="card-head">
+          <h2>Human-Takeover SLA Queue <span id="sla-queue-badge" class="pill">Loading...</span></h2>
+        </div>
+        <div id="sla-queue-list" class="empty">Loading paused chats...</div>
+      </section>
+      <section class="card">
+        <div class="card-head">
+          <h2>Patient Care Ratings & Feedback <span id="feedback-badge" class="pill">Loading...</span></h2>
+          <button id="fb-filter-btn" class="btn-ghost" type="button" onclick="toggleFeedbackFilter()">Low Ratings (&le;2&#9733;)</button>
+        </div>
+        <div id="feedback-list" class="empty">Loading patient feedback...</div>
+      </section>
+    </div>
 
     <section class="card">
       <div class="card-head">
@@ -637,6 +686,7 @@ def create_intelligence_router(
 
   <script>
     window.__aiMasterEnabled = true;
+    window.__lowRatingOnly = false;
     function esc(s) {{ const d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; }}
     function showToast(msg) {{
       const t = document.getElementById('toast');
@@ -673,6 +723,22 @@ def create_intelligence_router(
     }}
     function toggleMasterAi() {{
       toggleEngine('ai_master', !window.__aiMasterEnabled);
+    }}
+    async function resumeSlaContact(contactId) {{
+      const r = await fetch('/api/intelligence/sla-queue/' + contactId + '/resume', {{ method: 'POST' }});
+      if (r.ok) {{
+        showToast(`AI resumed for contact #${{contactId}}.`);
+        loadAll();
+      }} else {{
+        const err = await r.json().catch(() => ({{}}));
+        showToast(err.detail || 'Could not resume AI for this contact.');
+      }}
+    }}
+    function toggleFeedbackFilter() {{
+      window.__lowRatingOnly = !window.__lowRatingOnly;
+      const btn = document.getElementById('fb-filter-btn');
+      if (btn) btn.textContent = window.__lowRatingOnly ? 'Show All Ratings' : 'Low Ratings (≤2★)';
+      loadAll();
     }}
     function toggleGapEditor(id) {{
       const form = document.getElementById('gap-form-' + id);
@@ -745,9 +811,12 @@ def create_intelligence_router(
       }}
     }}
     async function loadAll() {{
-      const [opsRes, healthRes, gapRes, bcRes, qaRes, fupRes] = await Promise.all([
+      const fbUrl = window.__lowRatingOnly ? '/api/intelligence/patient-feedback?max_rating=2' : '/api/intelligence/patient-feedback';
+      const [opsRes, healthRes, slaRes, fbRes, gapRes, bcRes, qaRes, fupRes] = await Promise.all([
         fetch('/api/intelligence/ops-summary'),
         fetch('/api/intelligence/automations/health'),
+        fetch('/api/intelligence/sla-queue'),
+        fetch(fbUrl),
         fetch('/api/intelligence/knowledge-gaps'),
         fetch('/api/intelligence/broadcasts'),
         fetch('/api/intelligence/learned-qa'),
@@ -791,6 +860,53 @@ def create_intelligence_router(
               </div>
             </div>`;
         }}).join('');
+      }}
+      if (slaRes.ok) {{
+        const sla = await slaRes.json();
+        const list = sla.paused_contacts || [];
+        const badge = document.getElementById('sla-queue-badge');
+        badge.textContent = list.length ? `${{sla.waiting_for_human}} waiting · ${{list.length}} paused` : 'All Clear';
+        badge.className = sla.waiting_for_human > 0 ? 'pill pill-warn' : 'pill pill-ok';
+        const el = document.getElementById('sla-queue-list');
+        if (!list.length) {{
+          el.innerHTML = '<div class="empty">No AI-paused chats in Human-Takeover queue.</div>';
+        }} else {{
+          el.innerHTML = list.map(c => `
+            <div class="item">
+              <div class="meta">
+                <span><b>${{esc(c.display_name)}}</b> (${{esc(c.platform)}}) · ${{c.waiting_minutes}}m ago</span>
+                <span class="${{c.needs_human_reply ? 'pill pill-warn' : 'pill pill-muted'}}">${{c.needs_human_reply ? 'Waiting for Reply' : 'Staff Replied'}}</span>
+              </div>
+              <div class="item-a">${{esc(c.last_message_preview || 'No messages yet')}}</div>
+              <div class="row-actions">
+                <button class="btn-ok" type="button" onclick="resumeSlaContact(${{c.contact_id}})">Resume AI</button>
+              </div>
+            </div>`).join('');
+        }}
+      }}
+      if (fbRes.ok) {{
+        const fb = await fbRes.json();
+        const sum = fb.summary || {{}};
+        const badge = document.getElementById('feedback-badge');
+        badge.textContent = sum.rated_count ? `${{sum.avg_rating}}★ (${{sum.rated_count}})` : 'No ratings yet';
+        badge.className = sum.negative_count > 0 ? 'pill pill-warn' : 'pill pill-ok';
+        const el = document.getElementById('feedback-list');
+        const items = fb.items || [];
+        if (!items.length) {{
+          el.innerHTML = '<div class="empty">No patient feedback recorded yet.</div>';
+        }} else {{
+          el.innerHTML = items.slice(0, 10).map(f => {{
+            const sCls = f.sentiment === 'negative' || (f.rating != null && f.rating <= 2) ? 'pill pill-danger' : (f.sentiment === 'positive' || (f.rating != null && f.rating >= 4) ? 'pill pill-ok' : 'pill pill-muted');
+            return `
+              <div class="item">
+                <div class="meta">
+                  <span><b>${{esc(f.display_name)}}</b> (${{esc(f.platform)}}) · ${{f.rating != null ? f.rating + '★' : 'Unrated'}}</span>
+                  <span class="${{sCls}}">${{esc(f.sentiment)}}</span>
+                </div>
+                <div class="item-a">${{esc(f.comment || '(Rating only)')}}</div>
+              </div>`;
+          }}).join('');
+        }}
       }}
       if (gapRes.ok) {{
         const data = await gapRes.json();
