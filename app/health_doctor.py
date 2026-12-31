@@ -16,7 +16,7 @@ import httpx
 
 from app import __version__
 from app.config import BASE_DIR, COOKIE_SECURE, SECRET_FILE
-from app import backup_manager, db_maintenance, handoff, kb_auditor, llm_telemetry, log_shield, model_registry, prompt_shield, quota_guard, reply_cache, reply_guardrail, security, vps_hardening
+from app import backup_manager, db_maintenance, handoff, kb_auditor, llm_telemetry, log_shield, model_registry, prompt_shield, quota_guard, reply_cache, reply_guardrail, security, vps_hardening, webhook_telemetry
 from app.database import Database, utc_now
 
 
@@ -897,6 +897,30 @@ def run_production_doctor(
                 "fail",
                 f"High outbound failure count: {failed_24h} failed messages in the last 24h.",
                 "Verify WhatsApp/Messenger tokens or QR bridge status and run Delivery Recovery.",
+            )
+        )
+
+    try:
+        wh_audit = webhook_telemetry.audit_webhook_traffic(db, window_hours=24)
+        checks.append(
+            _check(
+                "webhook_traffic_health",
+                "operations",
+                "24h Webhook Auth & 5xx Health",
+                wh_audit["status"],
+                wh_audit["detail"],
+                wh_audit["fix_hint"],
+            )
+        )
+    except Exception as exc:
+        checks.append(
+            _check(
+                "webhook_traffic_health",
+                "operations",
+                "24h Webhook Auth & 5xx Health",
+                "warn",
+                f"Unable to audit 24h webhook traffic ({type(exc).__name__}).",
+                "Run 'venv/bin/python scripts/vps_webhook_audit.py' to inspect webhook logs.",
             )
         )
 
