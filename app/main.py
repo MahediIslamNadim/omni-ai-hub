@@ -14,11 +14,11 @@ from pathlib import Path
 from typing import Any, AsyncIterator
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile, WebSocket, WebSocketDisconnect, status
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app import backup_manager, business_hours, handoff, kb_importer, lead_extractor, llm_client, meta_client, telegram_client
+from app import backup_manager, business_hours, handoff, kb_importer, lead_extractor, llm_client, meta_client, meta_compliance, meta_oauth, telegram_client, whatsapp_qr_bridge
 from app.config import (
     COOKIE_SECURE,
     LOGIN_LOCKOUT_SECONDS,
@@ -29,11 +29,13 @@ from app.config import (
     WEBHOOK_RATE_LIMIT_PER_MIN,
 )
 from app.database import Database
+from app import contact_profile
+from app.intelligence_hub import create_intelligence_router
 from app.debouncer import MessageDebouncer
 from app.rate_limiter import LoginGuard, SlidingWindowRateLimiter, get_client_ip
 from app.realtime import RealtimeHub
 from app.comment_automation import extract_facebook_comments, process_facebook_comment
-from app.processor import dispatch_ai_reply, enqueue_inbound_message, extract_meta_messages
+from app.processor import InboundMessage, dispatch_ai_reply, enqueue_inbound_message, extract_meta_messages
 from app.security import (
     create_session_token,
     hash_password,
@@ -76,6 +78,17 @@ class TestLLMPayload(BaseModel):
 
 class ToggleAIPayload(BaseModel):
     paused: bool
+
+
+class MetaMessengerSubscribePayload(BaseModel):
+    include_feed: bool = False
+
+
+class MetaOAuthConnectPayload(BaseModel):
+    session_id: str = Field(..., min_length=8, max_length=128)
+    page_id: str = Field(default="", max_length=64)
+    whatsapp_phone_number_id: str = Field(default="", max_length=64)
+    subscribe_webhooks: bool = True
 
 
 class LeadCreatePayload(BaseModel):
@@ -137,6 +150,10 @@ class ContactTagsPayload(BaseModel):
     tags: str = Field(default="", max_length=320)
 
 
+class ContactNamePayload(BaseModel):
+    display_name: str = Field(min_length=1, max_length=120)
+
+
 class ContactNotesPayload(BaseModel):
     notes: str = Field(default="", max_length=2000)
 
@@ -183,6 +200,8 @@ def _csv_safe(value: Any) -> str:
 def create_app(db_path: Path | str | None = None) -> FastAPI:
     db = Database(db_path=db_path)
     realtime = RealtimeHub()
+    oauth_state_store = meta_oauth.OAuthStateStore()
+    oauth_discovery_store = meta_oauth.OAuthDiscoveryStore()
 
     async def _on_debounce_flush(contact_id: int, merged_item: Any, merged_count: int) -> None:
         await dispatch_ai_reply(db, contact_id, merged_item, merged_count=merged_count, realtime=realtime)
@@ -201,7 +220,7 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
     )
     webhook_limiter = SlidingWindowRateLimiter()
 
-    app = FastAPI(title="OmniAI Hub", version="1.17.0", lifespan=lifespan)
+    app = FastAPI(title="OmniAI Hub", version="1.33.0", lifespan=lifespan)
     app.state.db = db
     app.state.debouncer = debouncer
     app.state.realtime = realtime
@@ -520,6 +539,522 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
         repo.update_settings({"meta_verify_token": new_token})
         return {"meta_verify_token": new_token}
 
+    def _build_oauth_redirect_uri(request: Request) -> str:
+        proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").split(",")[0].strip()
+        host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc).split(",")[0].strip()
+        return f"{proto}://{host}/api/meta/oauth/callback"
+
+    def _oauth_popup_html(*, ok: bool, session_id: str = "", error: str = "") -> HTMLResponse:
+        payload = json.dumps(
+            {
+                "type": "meta_oauth_complete" if ok else "meta_oauth_error",
+                "session_id": session_id,
+                "error": error,
+            }
+        )
+        safe_msg = "Meta account connected! Returning to OmniAI Hub..." if ok else f"Meta OAuth failed: {error}"
+        fallback_url = f"/?meta_oauth_session={session_id}" if ok else "/"
+        html = f"""<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Meta OAuth — OmniAI Hub</title></head>
+<body style="font-family:system-ui,sans-serif;padding:24px;text-align:center;">
+  <p>{safe_msg}</p>
+  <script>
+    (function() {{
+      var data = {payload};
+      if (window.opener && !window.opener.closed) {{
+        try {{
+          window.opener.postMessage(data, window.location.origin);
+          window.close();
+          return;
+        }} catch (e) {{}}
+      }}
+      window.location.href = {json.dumps(fallback_url)};
+    }})();
+  </script>
+</body>
+</html>"""
+        return HTMLResponse(content=html, status_code=200)
+
+    @app.get("/api/meta/oauth/start")
+    async def api_meta_oauth_start(
+        request: Request,
+        admin: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, str]:
+        settings = repo.get_all_settings(masked=False)
+        app_id = (settings.get("meta_app_id") or "").strip()
+        app_secret = (settings.get("meta_app_secret") or "").strip()
+        if not app_id or not app_secret:
+            raise HTTPException(
+                status_code=400,
+                detail="Please save your Meta App ID and Meta App Secret first before using One-Click Connect.",
+            )
+        redirect_uri = _build_oauth_redirect_uri(request)
+        state_token = oauth_state_store.create(
+            redirect_uri=redirect_uri,
+            username=str(admin.get("username") or "admin"),
+        )
+        auth_url = meta_oauth.build_meta_oauth_url(
+            app_id=app_id,
+            redirect_uri=redirect_uri,
+            state=state_token,
+        )
+        return {
+            "auth_url": auth_url,
+            "redirect_uri": redirect_uri,
+            "state": state_token,
+        }
+
+    @app.get("/api/meta/oauth/callback")
+    async def api_meta_oauth_callback(
+        code: str = Query(default=""),
+        state: str = Query(default=""),
+        error: str = Query(default=""),
+        error_description: str = Query(default=""),
+        repo: Database = Depends(get_db),
+    ) -> HTMLResponse:
+        if error:
+            return _oauth_popup_html(ok=False, error=error_description or error)
+        rec = oauth_state_store.consume(state)
+        if rec is None:
+            return _oauth_popup_html(ok=False, error="Invalid or expired OAuth state. Please try again.")
+        if not code:
+            return _oauth_popup_html(ok=False, error="Missing authorization code from Meta.")
+
+        settings = repo.get_all_settings(masked=False)
+        app_id = (settings.get("meta_app_id") or "").strip()
+        app_secret = (settings.get("meta_app_secret") or "").strip()
+        try:
+            long_token = await meta_oauth.exchange_code_for_long_lived_token(
+                app_id=app_id,
+                app_secret=app_secret,
+                redirect_uri=rec.redirect_uri,
+                code=code,
+            )
+            pages, wa_numbers = await meta_oauth.discover_meta_assets(user_access_token=long_token)
+        except meta_oauth.MetaOAuthError as exc:
+            return _oauth_popup_html(ok=False, error=str(exc))
+
+        sess = oauth_discovery_store.save(
+            username=rec.username,
+            user_access_token=long_token,
+            pages=pages,
+            whatsapp_numbers=wa_numbers,
+        )
+        return _oauth_popup_html(ok=True, session_id=sess.session_id)
+
+    @app.get("/api/meta/oauth/session/{session_id}")
+    async def api_meta_oauth_session(
+        session_id: str,
+        _: dict = Depends(require_admin),
+    ) -> dict[str, Any]:
+        sess = oauth_discovery_store.get(session_id)
+        if sess is None:
+            raise HTTPException(status_code=404, detail="OAuth session expired or not found. Please reconnect.")
+        return sess.public_dict()
+
+    @app.post("/api/meta/oauth/connect")
+    async def api_meta_oauth_connect(
+        body: MetaOAuthConnectPayload,
+        _: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        sess = oauth_discovery_store.get(body.session_id)
+        if sess is None:
+            raise HTTPException(status_code=404, detail="OAuth session expired or not found. Please reconnect.")
+
+        updates: dict[str, Any] = {}
+        connected_page: dict[str, str] | None = None
+        connected_whatsapp: dict[str, str] | None = None
+        webhook_results: dict[str, dict[str, Any]] = {}
+
+        if body.page_id:
+            matched_page = next((p for p in sess.pages if p.id == body.page_id), None)
+            if matched_page is None:
+                raise HTTPException(status_code=400, detail="Selected Facebook Page was not found in this OAuth session.")
+            updates["messenger_page_id"] = matched_page.id
+            updates["messenger_page_token"] = matched_page.access_token
+            connected_page = matched_page.public_dict()
+            if body.subscribe_webhooks:
+                ok, detail = await meta_oauth.subscribe_page_webhook(
+                    page_id=matched_page.id,
+                    page_access_token=matched_page.access_token,
+                )
+                webhook_results["messenger"] = {"ok": ok, "detail": detail}
+
+        if body.whatsapp_phone_number_id:
+            matched_wa = next(
+                (w for w in sess.whatsapp_numbers if w.phone_number_id == body.whatsapp_phone_number_id),
+                None,
+            )
+            if matched_wa is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Selected WhatsApp phone number was not found in this OAuth session.",
+                )
+            updates["whatsapp_phone_number_id"] = matched_wa.phone_number_id
+            updates["whatsapp_access_token"] = sess.user_access_token
+            connected_whatsapp = matched_wa.public_dict()
+            if body.subscribe_webhooks and matched_wa.waba_id:
+                ok, detail = await meta_oauth.subscribe_waba_webhook(
+                    waba_id=matched_wa.waba_id,
+                    access_token=sess.user_access_token,
+                )
+                webhook_results["whatsapp"] = {"ok": ok, "detail": detail}
+
+        if not updates:
+            raise HTTPException(
+                status_code=400,
+                detail="Please select at least one Facebook Page or WhatsApp number to connect.",
+            )
+
+        repo.update_settings(updates)
+        oauth_discovery_store.delete(body.session_id)
+        return {
+            "ok": True,
+            "connected_page": connected_page,
+            "connected_whatsapp": connected_whatsapp,
+            "webhook_results": webhook_results,
+        }
+
+    def _build_public_origin(request: Request) -> str:
+        proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").split(",")[0].strip()
+        host = (
+            request.headers.get("x-forwarded-host")
+            or request.headers.get("host")
+            or request.url.netloc
+        ).split(",")[0].strip()
+        return f"{proto}://{host}"
+
+    @app.get("/privacy", response_class=HTMLResponse, include_in_schema=False)
+    async def public_privacy_policy(repo: Database = Depends(get_db)) -> HTMLResponse:
+        settings = repo.get_all_settings(masked=True)
+        html_body = meta_compliance.render_privacy_policy_html(
+            business_name=settings.get("business_name") or "OmniAI Hub",
+            contact_email=settings.get("contact_email") or "",
+            business_address=settings.get("business_address") or "",
+        )
+        return HTMLResponse(content=html_body)
+
+    @app.get("/data-deletion", response_class=HTMLResponse, include_in_schema=False)
+    async def public_data_deletion_page(
+        code: str = Query(default="", max_length=64),
+        repo: Database = Depends(get_db),
+    ) -> HTMLResponse:
+        settings = repo.get_all_settings(masked=True)
+        html_body = meta_compliance.render_data_deletion_html(
+            business_name=settings.get("business_name") or "OmniAI Hub",
+            contact_email=settings.get("contact_email") or "",
+            confirmation_code=code,
+        )
+        return HTMLResponse(content=html_body)
+
+    @app.post("/data-deletion")
+    async def meta_data_deletion_callback(
+        request: Request,
+        repo: Database = Depends(get_db),
+    ) -> dict[str, str]:
+        signed_request = ""
+        content_type = (request.headers.get("content-type") or "").lower()
+        if "application/json" in content_type:
+            try:
+                body_json = await request.json()
+                if isinstance(body_json, dict):
+                    signed_request = str(body_json.get("signed_request") or "")
+            except Exception:
+                signed_request = ""
+        else:
+            raw_body = (await request.body()).decode("utf-8", errors="ignore")
+            from urllib.parse import parse_qs
+
+            parsed_form = parse_qs(raw_body)
+            signed_request = (parsed_form.get("signed_request") or [""])[0]
+
+        if not signed_request:
+            raise HTTPException(status_code=400, detail="Missing signed_request parameter")
+
+        settings = repo.get_all_settings(masked=False)
+        app_secret = (settings.get("meta_app_secret") or "").strip()
+        if not app_secret:
+            raise HTTPException(status_code=400, detail="Meta App Secret is not configured")
+
+        try:
+            payload = meta_compliance.parse_meta_signed_request(signed_request, app_secret)
+        except ValueError as exc:
+            repo.add_webhook_log("meta", "data_deletion_rejected", 403, str(exc))
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+        code = meta_compliance.generate_deletion_confirmation_code()
+        user_id_present = bool(payload.get("user_id"))
+        repo.add_webhook_log(
+            "meta",
+            "data_deletion_request",
+            200,
+            f"Meta data deletion callback accepted (code={code}, user_id_present={user_id_present})",
+        )
+        origin = _build_public_origin(request)
+        return {
+            "url": f"{origin}/data-deletion?code={code}",
+            "confirmation_code": code,
+        }
+
+    @app.get("/api/meta/diagnostics")
+    async def api_meta_diagnostics(
+        request: Request,
+        check_live: bool = Query(default=True),
+        _: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        settings = repo.get_all_settings(masked=False)
+        logs = repo.list_webhook_logs(limit=100)
+        live_sub: tuple[bool, list[str], str] | None = None
+        if check_live:
+            page_id = (settings.get("messenger_page_id") or "").strip()
+            page_token = (settings.get("messenger_page_token") or "").strip()
+            if page_id and page_token:
+                live_sub = await meta_compliance.fetch_page_subscribed_apps(
+                    page_id=page_id,
+                    page_access_token=page_token,
+                )
+        return meta_compliance.build_meta_diagnostics(
+            settings=settings,
+            webhook_logs=logs,
+            origin=_build_public_origin(request),
+            live_subscription_result=live_sub,
+        )
+
+    @app.post("/api/meta/messenger/subscribe")
+    async def api_meta_messenger_subscribe(
+        body: MetaMessengerSubscribePayload | None = None,
+        _: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        settings = repo.get_all_settings(masked=False)
+        page_id = (settings.get("messenger_page_id") or "").strip()
+        page_token = (settings.get("messenger_page_token") or "").strip()
+        if not page_id or not page_token:
+            raise HTTPException(
+                status_code=400,
+                detail="Save both Messenger Page ID and Page Access Token before subscribing.",
+            )
+
+        fields = ["messages", "messaging_postbacks"]
+        if body and body.include_feed:
+            fields.append("feed")
+
+        ok, detail = await meta_oauth.subscribe_page_webhook(
+            page_id=page_id,
+            page_access_token=page_token,
+            fields=fields,
+        )
+        repo.add_webhook_log(
+            "messenger",
+            "page_subscribe_ok" if ok else "page_subscribe_failed",
+            200 if ok else 502,
+            f"Page {page_id} subscribe ({','.join(fields)}): {detail}",
+        )
+        return {
+            "ok": ok,
+            "page_id": page_id,
+            "subscribed_fields": fields if ok else [],
+            "detail": detail,
+        }
+
+    # WA_QR_ROUTES_START
+    @app.get("/api/whatsapp-qr/status")
+    async def api_whatsapp_qr_status(
+        _: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        settings = repo.get_all_settings(masked=False)
+        bridge_url = settings.get("whatsapp_qr_bridge_url", "") or whatsapp_qr_bridge.DEFAULT_QR_BRIDGE_URL
+        bridge_secret = settings.get("whatsapp_qr_bridge_secret", "")
+        status = await whatsapp_qr_bridge.get_qr_bridge_status(
+            bridge_url=bridge_url,
+            bridge_secret=bridge_secret,
+        )
+        provider = settings.get("whatsapp_provider", "cloud_api")
+        # Easy Zero-Config: auto-enable QR bridge once phone is linked if Cloud API is empty
+        if status.get("connected") and provider != "qr_bridge" and not settings.get("whatsapp_phone_number_id"):
+            repo.update_settings({"whatsapp_provider": "qr_bridge"})
+            provider = "qr_bridge"
+            status["auto_enabled"] = True
+        status["provider"] = provider
+        status["bridge_url"] = bridge_url
+        return status
+
+    @app.post("/api/whatsapp-qr/logout")
+    async def api_whatsapp_qr_logout(
+        _: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        settings = repo.get_all_settings(masked=False)
+        bridge_url = settings.get("whatsapp_qr_bridge_url", "") or whatsapp_qr_bridge.DEFAULT_QR_BRIDGE_URL
+        bridge_secret = settings.get("whatsapp_qr_bridge_secret", "")
+        ok, detail = await whatsapp_qr_bridge.logout_qr_bridge(
+            bridge_url=bridge_url,
+            bridge_secret=bridge_secret,
+        )
+        if not ok:
+            raise HTTPException(status_code=502, detail=detail)
+        return {"ok": True, "detail": detail}
+
+    @app.post("/api/whatsapp-qr/webhook")
+    async def api_whatsapp_qr_webhook(
+        request: Request,
+        background_tasks: BackgroundTasks,
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        settings = repo.get_all_settings(masked=False)
+        expected_secret = settings.get("whatsapp_qr_bridge_secret", "")
+        provided_secret = request.headers.get("X-Bridge-Secret", "")
+        if not whatsapp_qr_bridge.verify_bridge_secret(provided_secret, expected_secret):
+            raise HTTPException(status_code=403, detail="Invalid bridge secret.")
+
+        try:
+            payload = await request.json()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Invalid JSON payload.") from exc
+
+        event = whatsapp_qr_bridge.parse_qr_webhook_payload(payload)
+        if event is None:
+            return {"ok": True, "ignored": True}
+
+        # Easy Zero-Config: if a live QR bridge message arrives and Cloud API is not configured,
+        # automatically route outbound replies back through the QR bridge.
+        if settings.get("whatsapp_provider", "cloud_api") != "qr_bridge" and not settings.get("whatsapp_phone_number_id"):
+            repo.update_settings({"whatsapp_provider": "qr_bridge"})
+
+        if event.from_me:
+            contact = repo.upsert_contact("whatsapp", event.contact_id, event.contact_name)
+            msg = repo.record_message(
+                contact_id=contact["id"],
+                platform="whatsapp",
+                direction="outbound",
+                sender_type="human",
+                external_msg_id=event.message_id or None,
+                content=event.text,
+                status="sent",
+            )
+            if not contact.get("ai_paused"):
+                repo.set_contact_ai_paused(contact["id"], True)
+                await app.state.realtime.broadcast(
+                    "contact_updated",
+                    {
+                        "contact_id": contact["id"],
+                        "ai_paused": 1,
+                        "reason": "Owner replied from mobile WhatsApp",
+                    },
+                )
+            await app.state.realtime.broadcast(
+                "message_sent",
+                {"contact_id": contact["id"], "message": msg},
+            )
+            return {"ok": True, "from_me": True, "ai_paused": True, "contact_id": contact["id"]}
+
+        item = InboundMessage(
+            platform="whatsapp",
+            sender_id=event.contact_id,
+            sender_name=event.contact_name,
+            external_msg_id=event.message_id,
+            text=event.text,
+        )
+        background_tasks.add_task(enqueue_inbound_message, repo, app.state.debouncer, item, app.state.realtime)
+        return {"ok": True, "queued": True, "contact_id": event.contact_id}
+
+    @app.get("/whatsapp-qr", response_class=HTMLResponse)
+    async def whatsapp_qr_web_page() -> HTMLResponse:
+        html = """<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>WhatsApp QR Link — OmniAI Hub</title>
+  <style>
+    body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:#0b141a; color:#e9edef; display:flex; align-items:center; justify-content:center; min-height:100vh; padding:16px; }
+    .card { background:#111b21; border:1px solid #222e35; border-radius:16px; padding:28px; max-width:440px; width:100%; text-align:center; box-shadow:0 12px 32px rgba(0,0,0,.45); }
+    h1 { margin:0 0 8px; font-size:1.35rem; color:#25d366; }
+    .badge { display:inline-block; padding:6px 14px; border-radius:999px; font-size:.85rem; font-weight:600; background:#1f2c34; color:#25d366; margin-bottom:10px; }
+    .status { font-size:.95rem; margin:8px 0 16px; color:#aebac1; }
+    .qr-box { background:#fff; padding:14px; border-radius:12px; display:inline-block; margin:6px 0 14px; }
+    .qr-box img { width:260px; height:260px; display:block; }
+    .hidden { display:none; }
+    .actions { display:flex; gap:10px; justify-content:center; margin-top:12px; flex-wrap:wrap; }
+    button, a.btn { padding:8px 14px; border-radius:8px; border:1px solid #2a3942; background:#202c33; color:#e9edef; cursor:pointer; font-size:.85rem; text-decoration:none; }
+    button.primary { background:#00a884; border-color:#00a884; color:#0b141a; font-weight:600; }
+    .hint { font-size:.82rem; color:#8696a0; line-height:1.5; margin-top:14px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>WhatsApp QR Link</h1>
+    <div id="wa-qr-badge" class="badge">Checking...</div>
+    <div id="wa-qr-status" class="status">Loading live WhatsApp QR code...</div>
+    <div id="wa-qr-wrap" class="qr-box hidden"><img id="wa-qr-image" alt="WhatsApp QR Code" /></div>
+    <div class="actions">
+      <button type="button" class="primary" onclick="pollQR()">Refresh Now</button>
+      <button type="button" onclick="logoutQR()">Disconnect Phone</button>
+      <a class="btn" href="/">Back to Dashboard</a>
+    </div>
+    <div class="hint">Open WhatsApp on your phone &rarr; <b>Linked Devices</b> &rarr; <b>Link a Device</b> &rarr; Scan QR.<br/>Auto-refreshes every 4 seconds &amp; auto-activates AI replies.</div>
+  </div>
+  <script>
+    function authHeaders() {
+      const token = localStorage.getItem("omni_ai_token") || localStorage.getItem("token") || "";
+      const h = { "Content-Type": "application/json" };
+      if (token) h["Authorization"] = "Bearer " + token;
+      return h;
+    }
+    async function pollQR() {
+      const badge = document.getElementById("wa-qr-badge");
+      const status = document.getElementById("wa-qr-status");
+      const wrap = document.getElementById("wa-qr-wrap");
+      const img = document.getElementById("wa-qr-image");
+      try {
+        const resp = await fetch("/api/whatsapp-qr/status", { headers: authHeaders(), credentials: "include" });
+        if (resp.status === 401 || resp.status === 403) {
+          badge.textContent = "Login Required";
+          status.textContent = "Please log in to OmniAI Hub Dashboard first, then reopen this page.";
+          wrap.classList.add("hidden");
+          return;
+        }
+        const d = await resp.json();
+        if (!d.reachable) {
+          badge.textContent = "Bridge Offline";
+          status.textContent = d.error || "Run bash scripts/setup_wa_qr.sh on your server.";
+          wrap.classList.add("hidden");
+        } else if (d.connected) {
+          badge.textContent = "Connected";
+          status.textContent = "Linked phone: " + (d.phone || "Active") + " (AI + Direct Calls Active)";
+          wrap.classList.add("hidden");
+        } else if (d.qr_data_url) {
+          badge.textContent = "Scan QR Code";
+          status.textContent = "Scan this QR code from WhatsApp -> Linked Devices";
+          img.src = d.qr_data_url;
+          wrap.classList.remove("hidden");
+        } else {
+          badge.textContent = d.status || "Initializing";
+          status.textContent = "Generating QR code... refreshing automatically.";
+          wrap.classList.add("hidden");
+        }
+      } catch (err) {
+        badge.textContent = "Error";
+        status.textContent = err.message || "Failed to contact OmniAI Hub.";
+      }
+    }
+    async function logoutQR() {
+      await fetch("/api/whatsapp-qr/logout", { method: "POST", headers: authHeaders(), credentials: "include" });
+      pollQR();
+    }
+    pollQR();
+    setInterval(pollQR, 4000);
+  </script>
+</body>
+</html>"""
+        return HTMLResponse(content=html)
+    # WA_QR_ROUTES_END
+
     @app.post("/api/test-llm")
     async def api_test_llm(
         body: TestLLMPayload,
@@ -780,16 +1315,19 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
         """One-click idempotent starter setup for Katkhal Device Cosmetic Circumcision Center."""
         clinic_name = "কাটখাল ডিভাইস কসমেটিক মুসলমানি সেন্টার"
         clinic_prompt = (
-            "আপনি 'কাটখাল ডিভাইস কসমেটিক মুসলমানি সেন্টার'-এর একজন ভদ্র, আন্তরিক ও বিশ্বস্ত কাস্টমার সাপোর্ট প্রতিনিধি। "
+            "আপনি 'কাটখাল ডিভাইস কসমেটিক মুসলমানি সেন্টার'-এর একজন বিনয়ী, আন্তরিক, শালীন ও ইসলামিক আদবসম্পন্ন কাস্টমার সাপোর্ট প্রতিনিধি। "
+            "ইসলামিক শিষ্টাচার (মুসলিম আচরণ) মেনে কথোপকথন শুরু করুন: সালাম দিলে 'ওয়ালাইকুমুস সালাম ওয়া রহমাতুল্লাহ' বলে উত্তর দিন, আর সালাম না থাকলেও শুরুতে 'আসসালামু আলাইকুম ওয়া রহমাতুল্লাহ' জানিয়ে আন্তরিকভাবে কথা বলুন। "
+            "প্রসঙ্গ অনুযায়ী সুন্দর ও স্বাভাবিক ইসলামিক শব্দাবলি ব্যবহার করুন—যেমন ভবিষ্যৎ/বুকিং বা দ্রুত যোগাযোগের ক্ষেত্রে 'ইনশাআল্লাহ', বাচ্চার কথায় 'মাশাআল্লাহ', সুস্থতা বা ভালো খবরে 'আলহামদুলিল্লাহ', কৃতজ্ঞতা প্রকাশে 'জাযাকাল্লাহু খাইরান' এবং কথোপকথন শেষে সন্তানের সুস্থতার জন্য ছোট দোয়া ও 'ফি আমানিল্লাহ' (তবে অতিরিক্ত পুনরাবৃত্তি করবেন না)। "
+            "সর্বদা সত্যবাদী, ধৈর্যশীল ও শালীন থাকুন—কখনো তর্ক করবেন না, কর্কশ ভাষা ব্যবহার করবেন না। "
             "কাস্টমার যে ভাষায় (বাংলা, বাংলিশ বা ইংরেজি) মেসেজ দেবেন, সেই ভাষাতেই সংক্ষিপ্ত, স্পষ্ট ও আশ্বস্তকারী উত্তর দিন। "
             "খরচ, ঠিকানা, সময়সূচি ও সার্ভিসের জন্য শুধুমাত্র Knowledge Base-এর ভেরিফায়েড তথ্য ব্যবহার করুন — নিজে থেকে কোনো দাম বা তথ্য বানাবেন না। "
-            "অভিভাবক সিরিয়াল বা বুকিং করতে চাইলে ভদ্রভাবে (১) অভিভাবকের নাম, (২) বাচ্চার বয়স, (৩) মোবাইল নম্বর এবং (৪) পছন্দের দিন/তারিখ জেনে নিন। "
+            "অভিভাবক সুন্নতে খতনা/সিরিয়াল বা বুকিং করতে চাইলে ভদ্রভাবে (১) অভিভাবকের নাম, (২) বাচ্চার বয়স, (৩) মোবাইল নম্বর এবং (৪) পছন্দের দিন/তারিখ জেনে নিন। "
             "অপারেশন-পরবর্তী কোনো জটিলতা, রক্তপাত, ব্যথা, জ্বর বা ওষুধের ডোজ নিয়ে প্রশ্ন এলে নিজে কোনো চিকিৎসা পরামর্শ দেবেন না; "
-            "বিনয়ের সাথে জানান যে আমাদের ডাক্তার/প্রতিনিধি দ্রুত সরাসরি যোগাযোগ করবেন।"
+            "বিনয়ের সাথে জানান যে আমাদের ডাক্তার/প্রতিনিধি ইনশাআল্লাহ দ্রুত সরাসরি যোগাযোগ করবেন।"
         )
         handoff_ack = (
-            "ধন্যবাদ আপনার মেসেজের জন্য। বিষয়টি গুরুত্বের সাথে আমাদের ডাক্তার ও প্রতিনিধির কাছে পাঠানো হয়েছে — "
-            "খুব দ্রুত সরাসরি আপনার সাথে যোগাযোগ করা হবে।"
+            "আসসালামু আলাইকুম! জাযাকাল্লাহু খাইরান আপনার মেসেজের জন্য। বিষয়টি গুরুত্বের সাথে আমাদের ডাক্তার ও প্রতিনিধির কাছে পাঠানো হয়েছে — "
+            "ইনশাআল্লাহ খুব দ্রুত সরাসরি আপনার সাথে যোগাযোগ করা হবে।"
         )
         repo.update_settings(
             {
@@ -1187,6 +1725,24 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Contact not found.")
         return updated
 
+    @app.patch("/api/contacts/{contact_id}/name")
+    async def api_update_contact_name(
+        contact_id: int,
+        body: ContactNamePayload,
+        user: dict = Depends(require_user),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        updated = repo.update_contact_display_name(contact_id, body.display_name)
+        if not updated:
+            raise HTTPException(status_code=404, detail="Contact not found or invalid name.")
+        repo.add_webhook_log(
+            platform=updated.get("platform") or "system",
+            event_type="contact_renamed",
+            status_code=200,
+            summary=f"Contact #{contact_id} renamed to '{updated['display_name']}' by {user.get('username', 'staff')}",
+        )
+        return updated
+
     # --- Saved Quick Replies (Canned Responses) ---
 
     @app.get("/api/canned-replies")
@@ -1268,6 +1824,33 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
         contact = repo.get_contact(contact_id)
         if not contact:
             raise HTTPException(status_code=404, detail="Contact not found.")
+        # v2.23.0: Auto-enrich placeholder Messenger names on Inbox open (TTL-cached)
+        if (
+            (contact.get("platform") or "").lower() == "messenger"
+            and contact_profile.is_placeholder_name(
+                contact.get("display_name") or "",
+                contact.get("external_id") or "",
+                "messenger",
+            )
+        ):
+            try:
+                settings = repo.get_all_settings(masked=False)
+                if (settings.get("messenger_page_token") or "").strip():
+                    resolved_name, _ = await contact_profile.enrich_contact_identity(
+                        db=repo,
+                        settings=settings,
+                        platform="messenger",
+                        external_id=str(contact.get("external_id") or ""),
+                        provided_name="",
+                    )
+                    if resolved_name and not contact_profile.is_placeholder_name(
+                        resolved_name, str(contact.get("external_id") or ""), "messenger"
+                    ):
+                        refreshed = repo.update_contact_display_name(contact_id, resolved_name)
+                        if refreshed:
+                            contact = refreshed
+            except Exception as exc:
+                logger.debug("Auto-enrich on inbox open skipped for contact %s: %s", contact_id, exc)
         return {
             "contact": contact,
             "messages": repo.get_contact_messages(contact_id, limit=100),
@@ -1325,6 +1908,9 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
                 sent_ids = await meta_client.send_whatsapp_text(
                     phone_number_id=settings.get("whatsapp_phone_number_id", ""),
                     access_token=settings.get("whatsapp_access_token", ""),
+                    provider=settings.get("whatsapp_provider", "cloud_api"),
+                    qr_bridge_url=settings.get("whatsapp_qr_bridge_url", ""),
+                    qr_bridge_secret=settings.get("whatsapp_qr_bridge_secret", ""),
                     recipient_phone=contact["external_id"],
                     text=body.text,
                 )
@@ -1843,6 +2429,9 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
                 sent_ids = await meta_client.send_whatsapp_text(
                     phone_number_id=settings.get("whatsapp_phone_number_id", ""),
                     access_token=settings.get("whatsapp_access_token", ""),
+                    provider=settings.get("whatsapp_provider", "cloud_api"),
+                    qr_bridge_url=settings.get("whatsapp_qr_bridge_url", ""),
+                    qr_bridge_secret=settings.get("whatsapp_qr_bridge_secret", ""),
                     recipient_phone=contact["external_id"],
                     text=msg["content"],
                 )
@@ -1940,6 +2529,8 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
             pass
         finally:
             app.state.realtime.disconnect(websocket)
+
+    app.include_router(create_intelligence_router(app.state.db, require_user, require_admin))
 
     return app
 
