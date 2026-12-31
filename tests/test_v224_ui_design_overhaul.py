@@ -72,4 +72,4 @@ def test_v224_intelligence_hub_tabs_and_accent_sync(tmp_path: Path) -> None:
     assert "Broadcast &amp; Backup" in body
     assert "setIntelTab(" in body
     assert "omni_ui_accent" in body
-    assert "v2.24" in body
+    assert f"v{__version__.rsplit('.', 1)[0]}" in body
