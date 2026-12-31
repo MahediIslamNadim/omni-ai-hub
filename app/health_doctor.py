@@ -16,7 +16,7 @@ import httpx
 
 from app import __version__
 from app.config import COOKIE_SECURE, SECRET_FILE
-from app import backup_manager, model_registry, prompt_shield, reply_cache
+from app import backup_manager, handoff, model_registry, prompt_shield, reply_cache, reply_guardrail
 from app.database import Database, utc_now
 
 
@@ -331,6 +331,22 @@ def run_production_doctor(
             "Prompt-Injection & Secret-Leak Shield",
             "ok",
             f"Active ({ps_stats['inspected_count']} inspected, {ps_stats['injection_attempts_flagged']} injection(s) flagged, {ps_stats['outbound_secrets_redacted']} secret leak(s) redacted).",
+        )
+    )
+
+    gr_stats = reply_guardrail.guardrail_metrics.snapshot()
+    ho_stats = handoff.handoff_metrics.snapshot()
+    checks.append(
+        _check(
+            "reply_guardrail",
+            "security",
+            "Outbound Reply Guardrail & Handoff Shield",
+            "ok",
+            (
+                f"Active — phone/location/price/dosing guardrail ({gr_stats['checked_count']} checked, "
+                f"{gr_stats['modified_count']} sanitized) & Unicode/Banglish handoff "
+                f"({ho_stats['triggered_count']} escalation(s))."
+            ),
         )
     )
 
