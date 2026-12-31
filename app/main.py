@@ -30,6 +30,7 @@ from app.config import (
 )
 from app.database import Database
 from app import contact_profile
+from app import prompt_versions
 from app.intelligence_hub import create_intelligence_router
 from app.debouncer import MessageDebouncer
 from app.rate_limiter import LoginGuard, SlidingWindowRateLimiter, get_client_ip
@@ -525,10 +526,21 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
     @app.put("/api/settings")
     async def api_update_settings(
         updates: dict[str, Any],
-        _: dict = Depends(require_admin),
+        admin: dict = Depends(require_admin),
         repo: Database = Depends(get_db),
     ) -> dict[str, str]:
-        return repo.update_settings(updates)
+        track_prompt = "system_prompt" in updates or "ai_fallback_message" in updates
+        prev = repo.get_all_settings(masked=False) if track_prompt else None
+        result = repo.update_settings(updates)
+        if track_prompt and prev is not None:
+            prompt_versions.capture_if_changed(
+                repo,
+                prev,
+                repo.get_all_settings(masked=False),
+                source="settings_save",
+                actor=str(admin.get("username") or "admin"),
+            )
+        return result
 
     @app.post("/api/settings/rotate-verify-token")
     async def api_rotate_verify_token(
@@ -1329,6 +1341,7 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
             "আসসালামু আলাইকুম! জাযাকাল্লাহু খাইরান আপনার মেসেজের জন্য। বিষয়টি গুরুত্বের সাথে আমাদের ডাক্তার ও প্রতিনিধির কাছে পাঠানো হয়েছে — "
             "ইনশাআল্লাহ খুব দ্রুত সরাসরি আপনার সাথে যোগাযোগ করা হবে।"
         )
+        prev_settings = repo.get_all_settings(masked=False)
         repo.update_settings(
             {
                 "business_name": clinic_name,
@@ -1337,6 +1350,14 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
                 "auto_handoff_enabled": "true",
                 "lead_capture_enabled": "true",
             }
+        )
+        prompt_versions.capture_if_changed(
+            repo,
+            prev_settings,
+            repo.get_all_settings(masked=False),
+            source="clinic_preset",
+            actor=str(admin.get("username") or "admin"),
+            label="Clinic Starter Preset",
         )
 
         starter_kb = [
