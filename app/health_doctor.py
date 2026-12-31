@@ -15,8 +15,8 @@ from typing import Any
 import httpx
 
 from app import __version__
-from app.config import COOKIE_SECURE, SECRET_FILE
-from app import backup_manager, db_maintenance, handoff, log_shield, model_registry, prompt_shield, quota_guard, reply_cache, reply_guardrail, security
+from app.config import BASE_DIR, COOKIE_SECURE, SECRET_FILE
+from app import backup_manager, db_maintenance, handoff, log_shield, model_registry, prompt_shield, quota_guard, reply_cache, reply_guardrail, security, vps_hardening
 from app.database import Database, utc_now
 
 
@@ -442,6 +442,34 @@ def run_production_doctor(
             "" if secret_exists else "Ensure APP_SECRET_KEY or data/.instance_secret is persisted across restarts.",
         )
     )
+
+    try:
+        vps_sec = vps_hardening.audit_vps_security_posture(
+            project_root=BASE_DIR,
+            db_path=db.db_path,
+            secret_file=SECRET_FILE,
+        )
+        checks.append(
+            _check(
+                "vps_file_permissions",
+                "security",
+                "VPS File Permissions & .env Hygiene",
+                vps_sec["status"],
+                vps_sec["detail"],
+                vps_sec["fix_hint"],
+            )
+        )
+    except Exception as exc:
+        checks.append(
+            _check(
+                "vps_file_permissions",
+                "security",
+                "VPS File Permissions & .env Hygiene",
+                "warn",
+                f"Unable to audit VPS file permissions ({type(exc).__name__}).",
+                "Run 'venv/bin/python scripts/vps_harden.py --audit-only' on the VPS.",
+            )
+        )
 
     # ------------------------------------------------------------------
     # 3. AI & Knowledge Base Readiness
