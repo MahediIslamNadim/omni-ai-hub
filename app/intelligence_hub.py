@@ -17,11 +17,13 @@ from __future__ import annotations
 import html as html_lib
 from typing import Any, Callable
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from app import (
+    clinic_schedule_guard,
+    config_portability,
     adaptive_memory,
     appointment_reminders,
     automation_status,
@@ -68,6 +70,21 @@ class AppointmentStatusPayload(BaseModel):
     status: str = Field(..., max_length=24)
 
 
+class ContactRenamePayload(BaseModel):
+    display_name: str = Field(min_length=1, max_length=120)
+
+
+class ClinicScheduleUpdatePayload(BaseModel):
+    closed_dates: list[str] | str | None = None
+    daily_slot_limit: int | None = Field(default=None, ge=0, le=500)
+    custom_notice: str | None = Field(default=None, max_length=500)
+
+
+class ConfigBundleImportPayload(BaseModel):
+    bundle: dict[str, Any]
+    mode: str = Field(default="merge", pattern="^(merge|replace_kb)$")
+
+
 def create_intelligence_router(
     repo: Any,
     require_auth: Callable[..., Any],
@@ -89,6 +106,7 @@ def create_intelligence_router(
         score = followup_engine.compute_lead_score(contact=contact, messages=messages, leads=leads)
         pending_followups = followup_engine.list_followups(repo, status="pending", contact_id=contact_id, limit=5)
 
+        extra = ops_queues.get_contact_dossier(repo, contact_id) or {}
         return {
             "contact": {
                 "id": contact["id"],
@@ -99,12 +117,18 @@ def create_intelligence_router(
                 "notes": contact.get("notes", ""),
                 "ai_paused": bool(contact.get("ai_paused")),
             },
+            "is_placeholder_name": bool(extra.get("is_placeholder_name", False)),
             "lead_score": {
                 "tier": score.tier,
                 "score": score.score,
                 "reasons": score.reasons,
             },
             "long_term_memory": ltm,
+            "memory": ltm,
+            "leads": extra.get("leads", []),
+            "reminders": extra.get("reminders", []),
+            "feedback": extra.get("feedback", []),
+            "message_stats": extra.get("message_stats", {"total": len(messages), "inbound": 0, "outbound": 0, "failed": 0}),
             "pending_followups": pending_followups,
         }
 
@@ -409,6 +433,78 @@ def create_intelligence_router(
                 f"{actor} triggered pre-visit reminders: sent={stats.get('reminders_sent', 0)}, roster={stats.get('roster_sent', False)}",
             )
         return {"ok": True, **stats}
+
+    @router.patch("/api/intelligence/contacts/{contact_id}/name")
+    def rename_contact_api(
+        contact_id: int,
+        payload: ContactRenamePayload,
+        user: dict = Depends(require_auth),
+    ) -> dict[str, Any]:
+        updated = repo.update_contact_display_name(contact_id, payload.display_name)
+        if not updated:
+            raise HTTPException(status_code=404, detail="Contact not found or invalid name.")
+        if hasattr(repo, "add_webhook_log"):
+            repo.add_webhook_log(
+                updated.get("platform") or "system",
+                "contact_renamed",
+                200,
+                f"Contact #{contact_id} renamed to '{updated['display_name']}' by {user.get('username', 'staff')}",
+            )
+        return {"ok": True, "contact": updated}
+
+    @router.get("/api/intelligence/clinic-schedule")
+    def get_clinic_schedule_api(
+        days: int = Query(default=7, ge=1, le=30),
+        _user: dict = Depends(require_auth),
+    ) -> dict[str, Any]:
+        settings = repo.get_all_settings(masked=False)
+        return clinic_schedule_guard.get_upcoming_schedule_overview(repo, settings, days=days)
+
+    @router.post("/api/intelligence/clinic-schedule")
+    def update_clinic_schedule_api(
+        payload: ClinicScheduleUpdatePayload,
+        admin: dict = Depends(require_admin),
+    ) -> dict[str, Any]:
+        actor = str(admin.get("username") or "admin")
+        overview = clinic_schedule_guard.update_clinic_schedule_config(
+            repo,
+            closed_dates=payload.closed_dates,
+            daily_slot_limit=payload.daily_slot_limit,
+            custom_notice=payload.custom_notice,
+            actor=actor,
+        )
+        return {"ok": True, **overview}
+
+    @router.get("/api/intelligence/wa-bridge/health")
+    async def get_wa_bridge_health_api(
+        probe_live: bool = Query(default=True),
+        _user: dict = Depends(require_auth),
+    ) -> dict[str, Any]:
+        settings = repo.get_all_settings(masked=False)
+        return await ops_queues.get_wa_bridge_live_health(repo, settings, probe_live=probe_live)
+
+    @router.get("/api/intelligence/export/bundle")
+    def export_config_bundle_api(
+        _admin: dict = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return config_portability.export_safe_bundle(repo)
+
+    @router.post("/api/intelligence/import/bundle")
+    def import_config_bundle_api(
+        payload: ConfigBundleImportPayload,
+        admin: dict = Depends(require_admin),
+    ) -> dict[str, Any]:
+        actor = str(admin.get("username") or "admin")
+        try:
+            summary = config_portability.import_safe_bundle(
+                repo,
+                payload.bundle,
+                mode=payload.mode,
+                actor=actor,
+            )
+            return {"ok": True, **summary}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     @router.post("/api/intelligence/broadcasts/preview")
     def preview_broadcast(
@@ -782,6 +878,52 @@ def create_intelligence_router(
         <div id="bc-history" class="empty">Loading recent campaigns...</div>
       </div>
     </section>
+
+    <div class="grid-2">
+      <section class="card">
+        <div class="card-head">
+          <h2>Clinic Holiday &amp; Daily Slot Guard <span id="schedule-next-open" class="pill">Loading...</span></h2>
+          <button class="btn" type="button" onclick="loadClinicSchedule()">Refresh</button>
+        </div>
+        <div id="schedule-days-grid" class="empty">Loading 7-day slot occupancy...</div>
+        <div style="margin-top:12px; display:grid; gap:8px;">
+          <label class="small muted">Closed / Holiday Dates (YYYY-MM-DD, comma-separated)
+            <input id="schedule-closed-input" type="text" placeholder="2026-03-20, 2026-03-21" style="width:100%; margin-top:4px; padding:8px; border-radius:8px; border:1px solid var(--border); background:var(--surface-2); color:var(--text);" />
+          </label>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:flex-end;">
+            <label class="small muted" style="flex:1; min-width:140px;">Daily Slot Cap (0 = Unlimited)
+              <input id="schedule-limit-input" type="number" min="0" max="500" value="0" style="width:100%; margin-top:4px; padding:8px; border-radius:8px; border:1px solid var(--border); background:var(--surface-2); color:var(--text);" />
+            </label>
+            <label class="small muted" style="flex:2; min-width:180px;">Custom Holiday Notice (Optional)
+              <input id="schedule-notice-input" type="text" placeholder="ঈদের ছুটিতে ক্লিনিক বন্ধ থাকবে..." style="width:100%; margin-top:4px; padding:8px; border-radius:8px; border:1px solid var(--border); background:var(--surface-2); color:var(--text);" />
+            </label>
+            <button class="btn btn-primary" type="button" onclick="saveClinicSchedule()">Save Guard</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>WhatsApp QR Bridge &amp; Queue <span id="wa-bridge-badge" class="pill">Checking...</span></h2>
+          <button class="btn" type="button" onclick="loadWaBridgeHealth()">Check Live</button>
+        </div>
+        <div id="wa-bridge-box" class="empty">Checking WhatsApp QR Bridge status...</div>
+        <div style="margin-top:14px; padding-top:12px; border-top:1px solid var(--border);">
+          <div class="card-head" style="margin-bottom:8px;">
+            <h3 style="margin:0; font-size:15px;">KB &amp; Settings Safe JSON Backup</h3>
+            <button class="btn" type="button" onclick="downloadSafeBundle()">Export JSON</button>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <select id="import-bundle-mode" style="padding:7px 10px; border-radius:8px; border:1px solid var(--border); background:var(--surface-2); color:var(--text);">
+              <option value="merge">Merge (Keep Existing KB)</option>
+              <option value="replace_kb">Replace KB Rows</option>
+            </select>
+            <input id="import-bundle-file" type="file" accept=".json,application/json" style="flex:1; font-size:12px;" />
+            <button class="btn btn-primary" type="button" onclick="uploadSafeBundle()">Import JSON</button>
+          </div>
+        </div>
+      </section>
+    </div>
 
     <div class="grid-2">
       <section class="card">
@@ -1269,8 +1411,128 @@ def create_intelligence_router(
     async function delQa(id) {{ await fetch('/api/intelligence/learned-qa/' + id, {{ method: 'DELETE' }}); showToast('Learned pattern deleted.'); loadAll(); }}
     async function cancelFup(id) {{ await fetch('/api/intelligence/followups/' + id, {{ method: 'DELETE' }}); showToast('Follow-up cancelled.'); loadAll(); }}
     async function runFollowups() {{ const r = await fetch('/api/intelligence/followups/run', {{ method: 'POST' }}); const j = await r.json(); showToast('Processed follow-ups: ' + (j.sent || 0) + ' sent'); loadAll(); }}
+    async function loadClinicSchedule() {{
+      const box = document.getElementById('schedule-days-grid');
+      const pill = document.getElementById('schedule-next-open');
+      if (!box) return;
+      try {{
+        const r = await fetch('/api/intelligence/clinic-schedule?days=7');
+        if (!r.ok) throw new Error('Failed');
+        const data = await r.json();
+        if (pill) pill.textContent = data.next_available_date ? ('Next Open: ' + data.next_available_date) : 'Check Dates';
+        const closedIn = document.getElementById('schedule-closed-input');
+        const limitIn = document.getElementById('schedule-limit-input');
+        const noticeIn = document.getElementById('schedule-notice-input');
+        if (closedIn) closedIn.value = (data.closed_dates || []).join(', ');
+        if (limitIn) limitIn.value = String(data.daily_slot_limit || 0);
+        if (noticeIn) noticeIn.value = data.custom_notice || '';
+        const days = data.days || [];
+        if (!days.length) {{ box.innerHTML = '<div class="empty">No schedule data.</div>'; return; }}
+        box.innerHTML = '<div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(92px,1fr)); gap:8px;">' + days.map(d => {{
+          const cls = d.is_closed ? 'danger' : (d.is_full ? 'warn' : 'ok');
+          const sub = d.is_closed ? 'CLOSED' : (d.daily_slot_limit > 0 ? (d.booked_count + '/' + d.daily_slot_limit + ' booked') : (d.booked_count + ' booked'));
+          return '<div style="padding:8px; border-radius:10px; border:1px solid var(--border); background:var(--surface-2);">'
+            + '<div style="font-weight:700; font-size:12px;">' + esc(d.label) + ' <span class="muted">(' + esc(d.weekday) + ')</span></div>'
+            + '<div class="small muted">' + esc(d.date) + '</div>'
+            + '<div class="pill ' + cls + '" style="margin-top:6px; display:inline-block;">' + esc(sub) + '</div>'
+            + '</div>';
+        }}).join('') + '</div>';
+      }} catch (e) {{
+        box.innerHTML = '<div class="empty">Could not load clinic schedule.</div>';
+      }}
+    }}
+
+    async function saveClinicSchedule() {{
+      const closedRaw = (document.getElementById('schedule-closed-input')?.value || '').trim();
+      const limitVal = parseInt(document.getElementById('schedule-limit-input')?.value || '0', 10) || 0;
+      const noticeVal = (document.getElementById('schedule-notice-input')?.value || '').trim();
+      const r = await fetch('/api/intelligence/clinic-schedule', {{
+        method: 'POST',
+        headers: {{ 'Content-Type': 'application/json' }},
+        body: JSON.stringify({{ closed_dates: closedRaw, daily_slot_limit: limitVal, custom_notice: noticeVal }})
+      }});
+      if (r.ok) {{
+        showToast('Clinic holiday & slot guard saved.');
+        loadClinicSchedule();
+      }} else {{
+        const err = await r.json().catch(() => ({{}}));
+        showToast(err.detail || 'Could not save clinic schedule.');
+      }}
+    }}
+
+    async function loadWaBridgeHealth() {{
+      const box = document.getElementById('wa-bridge-box');
+      const badge = document.getElementById('wa-bridge-badge');
+      if (!box) return;
+      try {{
+        const r = await fetch('/api/intelligence/wa-bridge/health?probe_live=true');
+        if (!r.ok) throw new Error('Failed');
+        const data = await r.json();
+        const st = data.health_state || 'unknown';
+        if (badge) {{
+          badge.textContent = st.toUpperCase();
+          badge.className = 'pill ' + (st === 'healthy' ? 'ok' : (st === 'unconfigured' ? '' : 'warn'));
+        }}
+        const q = data.queue || {{}};
+        const live = data.live || {{}};
+        const evs = (data.recent_events || []).slice(0, 3);
+        box.innerHTML = '<div style="display:grid; gap:6px; font-size:13px;">'
+          + '<div><strong>Mode:</strong> ' + esc(data.mode || 'cloud_api') + ' &middot; <strong>Bridge:</strong> ' + esc(data.bridge_url || 'Not configured') + '</div>'
+          + '<div><strong>Live Status:</strong> ' + esc(live.status || 'unknown') + (live.phone ? (' (' + esc(live.phone) + ')') : '') + '</div>'
+          + '<div><strong>WA Queue:</strong> ' + esc(q.pending_wa_retries || 0) + ' pending retries &middot; ' + esc(q.failed_wa_messages || 0) + ' failed</div>'
+          + (evs.length ? ('<div class="small muted" style="margin-top:4px;">Latest: ' + esc(evs[0].event_type) + ' — ' + esc((evs[0].summary || '').slice(0, 90)) + '</div>') : '')
+          + '</div>';
+      }} catch (e) {{
+        box.innerHTML = '<div class="empty">Could not check WhatsApp QR Bridge.</div>';
+      }}
+    }}
+
+    async function downloadSafeBundle() {{
+      const r = await fetch('/api/intelligence/export/bundle');
+      if (!r.ok) {{ showToast('Admin permission required to export.'); return; }}
+      const data = await r.json();
+      const blob = new Blob([JSON.stringify(data, null, 2)], {{ type: 'application/json' }});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'omni-ai-hub-safe-backup-' + new Date().toISOString().slice(0, 10) + '.json';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast('Safe JSON backup downloaded (' + (data.knowledge_base || []).length + ' KB items, secrets stripped).');
+    }}
+
+    async function uploadSafeBundle() {{
+      const fileInput = document.getElementById('import-bundle-file');
+      const mode = document.getElementById('import-bundle-mode')?.value || 'merge';
+      const file = fileInput && fileInput.files && fileInput.files[0];
+      if (!file) {{ showToast('Select a JSON backup file first.'); return; }}
+      try {{
+        const text = await file.text();
+        const bundle = JSON.parse(text);
+        const r = await fetch('/api/intelligence/import/bundle', {{
+          method: 'POST',
+          headers: {{ 'Content-Type': 'application/json' }},
+          body: JSON.stringify({{ bundle, mode }})
+        }});
+        const res = await r.json().catch(() => ({{}}));
+        if (r.ok) {{
+          showToast('Imported: ' + (res.settings_updated || 0) + ' settings, ' + (res.kb_added || 0) + ' KB added.');
+          loadAll();
+          loadClinicSchedule();
+        }} else {{
+          showToast(res.detail || 'Import failed.');
+        }}
+      }} catch (e) {{
+        showToast('Invalid JSON file.');
+      }}
+    }}
+
     syncThemeBtn();
     loadAll();
+    loadClinicSchedule();
+    loadWaBridgeHealth();
   </script>
 </body>
 </html>"""
