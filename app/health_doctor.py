@@ -16,6 +16,7 @@ import httpx
 
 from app import __version__
 from app.config import COOKIE_SECURE, SECRET_FILE
+from app import model_registry
 from app.database import Database, utc_now
 
 
@@ -366,6 +367,57 @@ def run_production_doctor(
                 "warn",
                 "No secondary fallback LLM enabled.",
                 "Enable a backup LLM (e.g., Groq or Gemini) in Automation & Models for zero-downtime replies.",
+            )
+        )
+
+    deprecated_models = model_registry.audit_configured_models(settings)
+    if deprecated_models:
+        summary_parts = [
+            f"{w['slot']}='{w['model']}' -> '{w['recommended']}'"
+            for w in deprecated_models[:3]
+        ]
+        checks.append(
+            _check(
+                "model_freshness",
+                "ai",
+                "LLM Model Deprecation Guard",
+                "warn",
+                f"{len(deprecated_models)} deprecated model(s) configured: {'; '.join(summary_parts)}.",
+                "Update to a current active model in Automation & Models (e.g. gemini-3.5-flash-lite or openai/gpt-oss-120b).",
+            )
+        )
+    else:
+        checks.append(
+            _check(
+                "model_freshness",
+                "ai",
+                "LLM Model Deprecation Guard",
+                "ok",
+                "All configured LLM slots use active, non-deprecated model IDs.",
+            )
+        )
+
+    cb_snap = model_registry.llm_circuit_breaker.snapshot()
+    if cb_snap["open_count"] > 0:
+        open_names = [t["model"] for t in cb_snap["targets"] if t["state"] == "open"][:3]
+        checks.append(
+            _check(
+                "llm_circuit_breaker",
+                "ai",
+                "LLM Provider Circuit-Breaker",
+                "warn",
+                f"{cb_snap['open_count']} LLM endpoint(s) currently OPEN ({', '.join(open_names)}); fast failover active.",
+                "Inspect upstream API quota/status or reset circuits from /intelligence once recovered.",
+            )
+        )
+    else:
+        checks.append(
+            _check(
+                "llm_circuit_breaker",
+                "ai",
+                "LLM Provider Circuit-Breaker",
+                "ok",
+                f"All LLM circuits healthy (0 open, {cb_snap['total_short_circuits']} fast failovers saved).",
             )
         )
 
