@@ -16,7 +16,7 @@ import httpx
 
 from app import __version__
 from app.config import BASE_DIR, COOKIE_SECURE, SECRET_FILE
-from app import backup_manager, db_maintenance, handoff, kb_auditor, log_shield, model_registry, prompt_shield, quota_guard, reply_cache, reply_guardrail, security, vps_hardening
+from app import backup_manager, db_maintenance, handoff, kb_auditor, llm_telemetry, log_shield, model_registry, prompt_shield, quota_guard, reply_cache, reply_guardrail, security, vps_hardening
 from app.database import Database, utc_now
 
 
@@ -699,6 +699,30 @@ def run_production_doctor(
                 "Daily LLM Token & Request Budget",
                 "ok",
                 f"Today UTC ({q_snap['date_utc']}): {q_snap['tokens_used']} tokens, {q_snap['requests_used']} requests ({cap_desc}).",
+            )
+        )
+
+    try:
+        slo = llm_telemetry.compute_llm_slo_report(db, window_hours=24)
+        checks.append(
+            _check(
+                "llm_slo_telemetry",
+                "ai",
+                "24h LLM SLO Latency & Error Rate",
+                slo["status"],
+                slo["detail"],
+                slo["fix_hint"],
+            )
+        )
+    except Exception as exc:
+        checks.append(
+            _check(
+                "llm_slo_telemetry",
+                "ai",
+                "24h LLM SLO Latency & Error Rate",
+                "warn",
+                f"Unable to compute 24h LLM SLO telemetry ({type(exc).__name__}).",
+                "Run 'venv/bin/python scripts/vps_llm_telemetry.py' to inspect LLM logs.",
             )
         )
 
