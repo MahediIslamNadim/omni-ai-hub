@@ -6,7 +6,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from app import abuse_guard, adaptive_memory, business_hours, contact_profile, context_memory, etiquette, followup_engine, handoff, inbound_hooks, lead_extractor, llm_client, media_replies, message_formatter, meta_client, reply_guardrail, telegram_client
+from app import abuse_guard, adaptive_memory, business_hours, clinic_schedule_guard, contact_profile, context_memory, etiquette, followup_engine, handoff, inbound_hooks, lead_extractor, llm_client, media_replies, message_formatter, meta_client, reply_guardrail, telegram_client
 from app.database import Database
 
 if TYPE_CHECKING:
@@ -684,6 +684,9 @@ async def dispatch_ai_reply(
             base_prompt = f"{base_prompt}\n\n{etiquette.MUSLIM_ADAB_SYSTEM_NOTE}".strip()
         if schedule.prompt_note:
             base_prompt = f"{base_prompt}\n\n{schedule.prompt_note}".strip()
+        guard_note = clinic_schedule_guard.build_schedule_guard_prompt_context(db, settings)
+        if guard_note:
+            base_prompt = f"{base_prompt}\n\n{guard_note}".strip()
 
         if settings.get("context_memory_enabled", "true") != "false":
             contact_leads = db.list_leads(limit=50)
