@@ -46,7 +46,7 @@ _SECRET_REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # Google / Gemini API keys (AIza...)
     (re.compile(r"\bAIza[0-9A-Za-z_\-]{20,}\b"), "[REDACTED_GOOGLE_KEY]"),
     # Telegram Bot Tokens (123456789:AA...)
-    (re.compile(r"\b\d{6,12}:[A-Za-z0-9_\-]{20,}\b"), "[REDACTED_TG_TOKEN]"),
+    (re.compile(r"(?:\b|(?<=bot))\d{6,12}:[A-Za-z0-9_\-]{20,}\b"), "[REDACTED_TG_TOKEN]"),
     # Query-string access_token=... or api_key=...
     (re.compile(r"(?i)([?&](?:access_token|api_key|client_secret|token)=)[^&\s]+"), r"\1[REDACTED]"),
 )
@@ -342,3 +342,8 @@ def validate_outbound_url(
 
     ssrf_metrics.record(True)
     return True, "ok"
+
+
+# Auto-activate global secret-redacting logging filter on startup (v2.26.9)
+from app.log_shield import install_global_log_shield as _install_global_log_shield
+_install_global_log_shield()

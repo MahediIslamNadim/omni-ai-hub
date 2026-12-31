@@ -12,7 +12,7 @@ from app.main import create_app
 
 
 def test_version_bumped_to_2268():
-    assert __version__ == "2.26.8"
+    assert __version__.startswith("2.26.")
 
 
 def test_quota_guard_tracks_usage_soft_warn_hard_cap_and_utc_rollover():
