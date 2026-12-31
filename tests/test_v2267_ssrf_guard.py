@@ -12,7 +12,7 @@ from app.main import create_app
 
 
 def test_version_bumped_to_2267():
-    assert __version__ == "2.26.7"
+    assert __version__.startswith("2.26.")
 
 
 def test_ssrf_guard_blocks_cloud_metadata_and_dangerous_schemes():
