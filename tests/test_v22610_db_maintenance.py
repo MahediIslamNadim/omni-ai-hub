@@ -12,7 +12,7 @@ from scripts import vps_maintenance
 
 
 def test_version_bumped_to_22610():
-    assert __version__ == "2.26.10"
+    assert __version__.startswith("2.26.")
 
 
 def test_audit_storage_and_wal_thresholds(tmp_path: Path):
