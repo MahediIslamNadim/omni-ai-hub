@@ -16,6 +16,7 @@ from app.security import SECRET_MASK, decrypt_secret, encrypt_secret
 SECRET_SETTING_KEYS = {
     "meta_app_secret",
     "whatsapp_access_token",
+    "whatsapp_qr_bridge_secret",
     "messenger_page_token",
     "llm_api_key",
     "llm_fallback_api_key",
@@ -31,12 +32,15 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "whatsapp_enabled": "true",
     "messenger_enabled": "true",
     "system_prompt": (
-        "You are a polite, accurate, and helpful customer support assistant for our business. "
+        "You are a polite, respectful, and trustworthy customer support assistant with warm Muslim etiquette (আদব ও শালীনতা). "
+        "Always greet warmly with 'আসসালামু আলাইকুম ওয়া রহমাতুল্লাহ' on first contact, and reply 'ওয়ালাইকুমুস সালাম ওয়া রহমাতুল্লাহ' when greeted with Salam. "
+        "Use natural, graceful Islamic expressions where appropriate—such as 'ইনশাআল্লাহ', 'আলহামদুলিল্লাহ', 'মাশাআল্লাহ', and 'জাযাকাল্লাহু খাইরান'—without overusing them. "
         "Reply in the same language the customer uses (Bengali, Banglish, or English). "
+        "Be honest, modest, and empathetic, never argue or use harsh language, and never fabricate facts. "
         "Use only the provided Knowledge Base facts for prices, policies, and services. "
-        "If you do not know an answer, politely let the customer know a human agent will follow up."
+        "If you do not know an answer, politely let the customer know a human representative will follow up soon, ইনশাআল্লাহ."
     ),
-    "fallback_message": "ধন্যবাদ আপনার মেসেজের জন্য। আমাদের একজন প্রতিনিধি খুব শীঘ্রই আপনার সাথে যোগাযোগ করবেন।",
+    "fallback_message": "আসসালামু আলাইকুম! জাযাকাল্লাহু খাইরান আপনার মেসেজের জন্য। আমাদের একজন প্রতিনিধি ইনশাআল্লাহ খুব শীঘ্রই আপনার সাথে যোগাযোগ করবেন।",
     "llm_base_url": "http://127.0.0.1:8000/v1",
     "llm_model": "gemini-3.5-flash-lite",
     "llm_api_key": "",
@@ -74,9 +78,13 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "telegram_alert_on_order": "true",
     "comment_automation_enabled": "true",
     "meta_verify_token": "",
+    "meta_app_id": "",
     "meta_app_secret": "",
     "whatsapp_phone_number_id": "",
     "whatsapp_access_token": "",
+    "whatsapp_provider": "cloud_api",
+    "whatsapp_qr_bridge_url": "http://127.0.0.1:3010",
+    "whatsapp_qr_bridge_secret": "",
     "messenger_page_id": "",
     "messenger_page_token": "",
     "whatsapp_monthly_quota": "1000",
@@ -88,6 +96,9 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "business_hours_end": "21:00",
     "business_hours_mode": "office_hours_ai",
     "after_hours_message": "ধন্যবাদ আপনার মেসেজের জন্য! আমাদের অফিস টাইম এখন শেষ। আগামী কর্মদিবসে আমাদের টিম আপনার সাথে যোগাযোগ করবে।",
+    "business_hours_closed_dates": "",
+    "clinic_daily_slot_limit": "0",
+    "clinic_closed_date_notice": "",
     "backup_retention_count": "14",
 }
 
@@ -784,6 +795,20 @@ class Database:
         params.append(limit)
         with self.connect() as conn:
             return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+    def update_contact_display_name(self, contact_id: int, display_name: str) -> dict[str, Any] | None:
+        clean = " ".join(str(display_name or "").split()).strip()[:120]
+        if not clean:
+            return None
+        with self.connect() as conn:
+            cur = conn.execute(
+                "UPDATE contacts SET display_name = ? WHERE id = ?",
+                (clean, contact_id),
+            )
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute("SELECT * FROM contacts WHERE id = ?", (contact_id,)).fetchone()
+            return dict(row) if row else None
 
     def update_contact_tags(self, contact_id: int, tags: str) -> dict[str, Any] | None:
         raw_parts = [t.strip() for t in str(tags or "").split(",") if t.strip()]
