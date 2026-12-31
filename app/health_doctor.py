@@ -439,7 +439,7 @@ def run_production_doctor(
                 "ai",
                 "Knowledge Base Coverage",
                 "ok",
-                f"{kb_count} Knowledge Base entries indexed for grounded replies.",
+                f"{kb_count} Knowledge Base entries indexed with cross-lingual Bangla/Banglish/English RAG.",
             )
         )
     else:

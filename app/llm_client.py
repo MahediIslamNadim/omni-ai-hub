@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from . import prompt_shield
+from . import kb_retriever, prompt_shield
 from .model_registry import llm_circuit_breaker
 
 logger = logging.getLogger("omni_ai_hub.llm")
@@ -51,7 +51,7 @@ _AUDIO_MIME_TO_FORMAT = {
 
 
 def _tokenize(text: str) -> set[str]:
-    return {tok.lower() for tok in _TOKEN_SPLIT.split(text) if len(tok) >= 2}
+    return kb_retriever.tokenize(text)
 
 
 def retrieve_relevant_kb(
@@ -59,28 +59,8 @@ def retrieve_relevant_kb(
     kb_entries: list[dict[str, Any]],
     top_k: int = 5,
 ) -> list[dict[str, Any]]:
-    """Rank enabled KB entries by keyword and Bengali/English lexical overlap."""
-    if not kb_entries:
-        return []
-    query_tokens = _tokenize(user_message)
-    scored: list[tuple[float, dict[str, Any]]] = []
-    for entry in kb_entries:
-        title_tokens = _tokenize(entry.get("title", ""))
-        kw_tokens = _tokenize(entry.get("keywords", ""))
-        body_tokens = _tokenize(entry.get("content", ""))
-        score = (
-            3.0 * len(query_tokens & kw_tokens)
-            + 2.0 * len(query_tokens & title_tokens)
-            + 1.0 * len(query_tokens & body_tokens)
-        )
-        scored.append((score, entry))
-
-    scored.sort(key=lambda item: item[0], reverse=True)
-    relevant = [entry for score, entry in scored if score > 0][:top_k]
-    if relevant:
-        return relevant
-    # If query is generic (e.g., greeting or media-only), include up to 3 core KB entries as context
-    return [entry for _, entry in scored[: min(3, len(scored))]]
+    """Rank enabled KB entries using cross-lingual Bengali/Banglish/English matching."""
+    return kb_retriever.retrieve_relevant_kb(user_message, kb_entries, top_k=top_k)
 
 
 def build_system_prompt(

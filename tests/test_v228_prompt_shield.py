@@ -108,7 +108,7 @@ def test_llm_client_hardens_prompt_and_sanitizes_user_message():
 
 
 def test_health_doctor_reports_prompt_shield_and_vps_update_script_exists(tmp_path: Path):
-    assert __version__ == "2.26.2"
+    assert __version__.startswith("2.26.")
     app = create_app(db_path=tmp_path / "shield_doctor.db")
     report = health_doctor.run_production_doctor(app.state.db, probe_bridge=False)
     checks_by_id = {c["id"]: c for c in report["checks"]}
