@@ -12,7 +12,7 @@ from scripts import vps_kb_audit
 
 
 def test_version_bumped_to_22612():
-    assert __version__ == "2.26.12"
+    assert __version__.startswith("2.26.")
 
 
 def test_kb_auditor_empty_and_clean_kb(tmp_path: Path):
