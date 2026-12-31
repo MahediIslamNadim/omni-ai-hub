@@ -6,6 +6,8 @@
   "use strict";
 
   const THEME_KEY = "omni_ui_theme";
+  const ACCENT_KEY = "omni_ui_accent";
+  const VALID_ACCENTS = ["emerald", "ocean", "indigo", "graphite"];
 
   function resolveInitialTheme() {
     try {
@@ -38,6 +40,50 @@
       if (moonIcon) moonIcon.classList.toggle("hidden", mode === "dark");
       btn.setAttribute("aria-label", mode === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode");
     }
+  }
+
+
+  function resolveInitialAccent() {
+    try {
+      const saved = window.localStorage.getItem(ACCENT_KEY);
+      if (saved && VALID_ACCENTS.includes(saved)) return saved;
+    } catch (_) {
+      /* ignore */
+    }
+    return "emerald";
+  }
+
+  function applyAccent(accent) {
+    const chosen = VALID_ACCENTS.includes(accent) ? accent : "emerald";
+    document.documentElement.setAttribute("data-accent", chosen);
+    try {
+      window.localStorage.setItem(ACCENT_KEY, chosen);
+    } catch (_) {
+      /* ignore */
+    }
+    document.querySelectorAll("#accent-picker .accent-swatch").forEach((sw) => {
+      sw.classList.toggle("active", sw.getAttribute("data-accent") === chosen);
+    });
+  }
+
+  function initMobileBottomNav() {
+    const mobileBtns = document.querySelectorAll("#mobile-bottom-nav .mobile-nav-btn[data-mobile-tab]");
+    if (!mobileBtns.length) return;
+    mobileBtns.forEach((mbtn) => {
+      mbtn.addEventListener("click", () => {
+        const tab = mbtn.getAttribute("data-mobile-tab");
+        const target = document.querySelector(`.nav-item[data-tab="${tab}"]`);
+        if (target) target.click();
+      });
+    });
+    document.querySelectorAll(".nav-item[data-tab]").forEach((navBtn) => {
+      navBtn.addEventListener("click", () => {
+        const tab = navBtn.getAttribute("data-tab");
+        mobileBtns.forEach((mbtn) => {
+          mbtn.classList.toggle("active", mbtn.getAttribute("data-mobile-tab") === tab);
+        });
+      });
+    });
   }
 
   function toggleTheme() {
@@ -78,6 +124,30 @@
         label: "Toggle Dark / Light Theme",
         group: "Appearance",
         run: toggleTheme,
+      },
+      {
+        id: "accent:emerald",
+        label: "Accent Colour: Clinical Emerald",
+        group: "Appearance",
+        run: () => applyAccent("emerald"),
+      },
+      {
+        id: "accent:ocean",
+        label: "Accent Colour: Ocean Blue",
+        group: "Appearance",
+        run: () => applyAccent("ocean"),
+      },
+      {
+        id: "accent:indigo",
+        label: "Accent Colour: Royal Indigo",
+        group: "Appearance",
+        run: () => applyAccent("indigo"),
+      },
+      {
+        id: "accent:graphite",
+        label: "Accent Colour: Warm Graphite",
+        group: "Appearance",
+        run: () => applyAccent("graphite"),
       },
       {
         id: "action:refresh",
@@ -202,8 +272,13 @@
 
   function boot() {
     applyTheme(resolveInitialTheme());
+    applyAccent(resolveInitialAccent());
     const themeBtn = document.getElementById("theme-toggle-btn");
     if (themeBtn) themeBtn.addEventListener("click", toggleTheme);
+    document.querySelectorAll("#accent-picker .accent-swatch").forEach((sw) => {
+      sw.addEventListener("click", () => applyAccent(sw.getAttribute("data-accent")));
+    });
+    initMobileBottomNav();
     initCommandPalette();
   }
 
