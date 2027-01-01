@@ -139,6 +139,8 @@
       simQuickLabel: "1-Click Quick Scenarios:",
       resumeAllPausedBtn: "▶ Resume All Paused ({n})",
       resumeAllPausedDone: "AI auto-reply resumed for {n} paused conversation(s).",
+      tgCmdTitle: "Telegram Remote Admin Commands",
+      tgCmdSub: "Control OmniAI Hub right from your phone via Telegram Bot (only your saved Chat ID is authorized):",
       tsTitle: "1-Click Setup Troubleshooter & Help",
       tsSub:
         "Automatically checks your AI, Knowledge Base, Channels & Inbox — and shows 1-click fixes in plain language.",
@@ -254,6 +256,8 @@
       simQuickLabel: "১-ক্লিক টেস্ট সিনারিও:",
       resumeAllPausedBtn: "▶ সব পজড AI চালু করুন ({n})",
       resumeAllPausedDone: "মোট {n}টি পজড চ্যাটে AI অটো-রিপ্লাই চালু করা হয়েছে।",
+      tgCmdTitle: "টেলিগ্রাম রিমোট অ্যাডমিন কমান্ড তালিকা",
+      tgCmdSub: "ড্যাশবোর্ডে লগইন না করেই সরাসরি আপনার টেলিগ্রাম বট থেকে AI কন্ট্রোল করুন (শুধু আপনার সেভ করা Chat ID কাজ করবে):",
       tsTitle: "১-ক্লিক সেটআপ ট্রাবলশুটার ও হেল্প",
       tsSub:
         "আপনার AI, Knowledge Base, Channels ও Inbox অটো চেক করে সহজ ভাষায় সমাধান দেখায়।",
@@ -2792,6 +2796,78 @@
     langListeners.push(syncLabel);
   }
 
+  function initTelegramCommandsCheatSheet() {
+    const testBtn = document.getElementById("test-telegram-btn");
+    if (!testBtn || document.getElementById("telegram-commands-cheatsheet")) return;
+    const hostCard = testBtn.closest(".card") || testBtn.parentElement;
+    if (!hostCard) return;
+
+    const COMMANDS = [
+      { cmd: "/status", en: "Live AI, guardrails & today's traffic", bn: "লাইভ সিস্টেম, গার্ডরেইল ও আজকের রিপোর্ট" },
+      { cmd: "/paused", en: "Paused chats + Auto-Resume countdown", bn: "পজড চ্যাট ও Auto-Resume কাউন্টডাউন" },
+      { cmd: "/resume_all", en: "Resume all paused AI chats at once", bn: "এক কমান্ডে সব পজড AI চালু করুন" },
+      { cmd: "/auto_resume 30", en: "Set Auto-Resume minutes (or off)", bn: "Auto-Resume মিনিট (অথবা off) সেট করুন" },
+      { cmd: "/lang bn", en: "Lock reply language (bn / en / auto)", bn: "AI রিপ্লাইয়ের ভাষা লক করুন (bn / en / auto)" },
+      { cmd: "/price_call 01743-945926", en: "Toggle Price Call Redirect or set phone", bn: "দাম জানতে কল রিডাইরেক্ট চালু/বন্ধ বা নম্বর" },
+      { cmd: "/ai_on · /ai_off", en: "Global AI master switch", bn: "গ্লোবাল AI চালু বা বন্ধ করুন" },
+      { cmd: "/teach <id> <ans>", en: "Teach a Knowledge Gap directly to KB", bn: "Knowledge Gap সরাসরি KB-তে শেখান" },
+    ];
+
+    const box = document.createElement("div");
+    box.id = "telegram-commands-cheatsheet";
+    box.className = "guide-box";
+    box.style.marginTop = "14px";
+
+    const title = document.createElement("div");
+    title.className = "guide-title";
+    const sub = document.createElement("p");
+    sub.className = "hint";
+    sub.style.margin = "4px 0 8px 0";
+
+    const list = document.createElement("div");
+    list.className = "tg-cmd-grid";
+    list.style.display = "grid";
+    list.style.gridTemplateColumns = "repeat(auto-fit, minmax(230px, 1fr))";
+    list.style.gap = "6px";
+
+    box.appendChild(title);
+    box.appendChild(sub);
+    box.appendChild(list);
+    hostCard.appendChild(box);
+
+    function render() {
+      const copy = UI_COPY[currentLang] || UI_COPY.en;
+      const isBn = currentLang === "bn";
+      title.textContent = copy.tgCmdTitle;
+      sub.textContent = copy.tgCmdSub;
+      list.textContent = "";
+      COMMANDS.forEach((item) => {
+        const row = document.createElement("div");
+        row.className = "tg-cmd-item";
+        row.style.fontSize = "12px";
+        row.style.padding = "6px 8px";
+        row.style.borderRadius = "6px";
+        row.style.border = "1px solid var(--border, #2a3342)";
+
+        const code = document.createElement("code");
+        code.textContent = item.cmd;
+        code.style.fontWeight = "600";
+
+        const desc = document.createElement("div");
+        desc.className = "hint";
+        desc.style.marginTop = "2px";
+        desc.textContent = isBn ? item.bn : item.en;
+
+        row.appendChild(code);
+        row.appendChild(desc);
+        list.appendChild(row);
+      });
+    }
+
+    render();
+    langListeners.push(render);
+  }
+
   function boot() {
     initBrandLogo();
     applyTheme(resolveInitialTheme());
@@ -2814,6 +2890,7 @@
     initPriceCallRedirectSection();
     initSimulatorQuickTests();
     initInboxAutoResumeControls();
+    initTelegramCommandsCheatSheet();
     initKbStarterTemplates();
     initChannelsBeginnerGuide();
     initCommandPalette();
