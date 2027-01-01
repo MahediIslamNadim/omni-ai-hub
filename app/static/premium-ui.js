@@ -1,5 +1,5 @@
 /* ==========================================================================
-   OmniAI Hub v2.26.32 — Theme Engine, Brand Logo, Bilingual Beginner Guide
+   OmniAI Hub v2.26.33 — Theme Engine, Brand Logo, Bilingual Beginner Guide
    (EN / বাংলা), 1-Click Setup Troubleshooter, KB Starter Templates,
    AI Studio Persona Presets, Channel Setup Chooser, Inbox Starter Replies
    & Command Palette (Ctrl+K)
@@ -127,6 +127,14 @@
       replyLangAutoOpt: "Auto (Match customer's language)",
       replyLangBnOpt: "Always Bengali (সব সময় বাংলা)",
       replyLangEnOpt: "Always English",
+      priceRedirectTitle: "Price / Fee Inquiry Direct-Call Redirect",
+      priceRedirectSub: "When a customer asks about price, fee, or cost, never guess in chat — politely direct them to call your hotline.",
+      priceRedirectStatusLabel: "Direct-Call Redirect on Price Questions (On / Off)",
+      priceRedirectOffOpt: "Disabled (AI answers price from Knowledge Base)",
+      priceRedirectOnOpt: "Enabled (Direct price/fee questions to phone call)",
+      priceRedirectPhoneLabel: "Hotline / Call Number(s) (e.g. 01743-945926)",
+      priceRedirectMsgLabel: "Custom Direct-Call Message (optional, use {phone})",
+      priceRedirectSampleBtn: "Fill Sample Bengali Reply",
       tsTitle: "1-Click Setup Troubleshooter & Help",
       tsSub:
         "Automatically checks your AI, Knowledge Base, Channels & Inbox — and shows 1-click fixes in plain language.",
@@ -230,6 +238,14 @@
       replyLangAutoOpt: "অটো (কাস্টমারের ভাষা অনুযায়ী)",
       replyLangBnOpt: "সব সময় বাংলা (Always Bengali)",
       replyLangEnOpt: "সব সময় ইংরেজি (Always English)",
+      priceRedirectTitle: "দাম বা ফি জানতে চাইলে সরাসরি কল নির্দেশনা",
+      priceRedirectSub: "কাস্টমার দাম, ফি বা কত টাকা লাগবে জানতে চাইলে চ্যাটে আন্দাজে দাম না বলে সরাসরি আপনার হটলাইনে কল করার অনুরোধ পাঠাবে।",
+      priceRedirectStatusLabel: "দাম জিজ্ঞেস করলে সরাসরি কল নির্দেশনা (অন / অফ)",
+      priceRedirectOffOpt: "বন্ধ (Knowledge Base থেকে স্বাভাবিক উত্তর দেবে)",
+      priceRedirectOnOpt: "চালু (দাম/খরচ জানতে চাইলে সরাসরি কল করতে বলবে)",
+      priceRedirectPhoneLabel: "সরাসরি কল / হটলাইন নম্বর (যেমন: 01743-945926)",
+      priceRedirectMsgLabel: "কাস্টম মেসেজ (ঐচ্ছিক, নম্বরের জায়গায় {phone} লিখুন)",
+      priceRedirectSampleBtn: "নমুনা বাংলা মেসেজ বসান",
       tsTitle: "১-ক্লিক সেটআপ ট্রাবলশুটার ও হেল্প",
       tsSub:
         "আপনার AI, Knowledge Base, Channels ও Inbox অটো চেক করে সহজ ভাষায় সমাধান দেখায়।",
@@ -716,6 +732,144 @@
       const val = s.reply_language.trim().toLowerCase();
       if (val === "bn" || val === "en" || val === "auto") {
         langSelect.value = val;
+      }
+    });
+  }
+
+  /* --- Price / Fee Inquiry Direct-Call Redirect Controls (#ai-settings-form) --- */
+  const SAMPLE_BN_PRICE_CALL_TEXT =
+    "আসসালামু আলাইকুম! সঠিক ফি/খরচ ও বিস্তারিত জানতে অনুগ্রহ করে সরাসরি আমাদের হটলাইনে কল করুন: {phone}। আমাদের প্রতিনিধি ইনশাআল্লাহ আপনাকে বিস্তারিত জানিয়ে দেবেন।";
+
+  function initPriceCallRedirectSection() {
+    const aiForm = document.getElementById("ai-settings-form");
+    if (!aiForm || document.getElementById("price-call-redirect-section")) return;
+
+    const wrap = document.createElement("div");
+    wrap.id = "price-call-redirect-section";
+    wrap.style.margin = "14px 0";
+    wrap.style.padding = "14px 16px";
+    wrap.style.borderRadius = "12px";
+    wrap.style.border = "1px solid var(--border, rgba(16,185,129,0.28))";
+    wrap.style.background = "var(--surface-2, rgba(16,185,129,0.05))";
+
+    const topRow = document.createElement("div");
+    topRow.style.display = "flex";
+    topRow.style.flexWrap = "wrap";
+    topRow.style.alignItems = "center";
+    topRow.style.justifyContent = "space-between";
+    topRow.style.gap = "8px";
+    topRow.style.marginBottom = "10px";
+
+    const titleWrap = document.createElement("div");
+    const h4 = document.createElement("div");
+    h4.style.fontWeight = "700";
+    h4.style.fontSize = "0.95rem";
+    const sub = document.createElement("p");
+    sub.className = "muted small";
+    sub.style.margin = "4px 0 0 0";
+    titleWrap.appendChild(h4);
+    titleWrap.appendChild(sub);
+
+    const sampleBtn = document.createElement("button");
+    sampleBtn.type = "button";
+    sampleBtn.id = "price-redirect-sample-btn";
+    sampleBtn.className = "btn btn-secondary btn-sm";
+
+    topRow.appendChild(titleWrap);
+    topRow.appendChild(sampleBtn);
+
+    const grid = document.createElement("div");
+    grid.className = "grid-2";
+
+    const statusLabel = document.createElement("label");
+    statusLabel.className = "field";
+    const statusSpan = document.createElement("span");
+    const statusSelect = document.createElement("select");
+    statusSelect.name = "price_call_redirect_enabled";
+    statusSelect.id = "price-call-redirect-enabled";
+    const optOff = document.createElement("option");
+    optOff.value = "false";
+    const optOn = document.createElement("option");
+    optOn.value = "true";
+    statusSelect.appendChild(optOff);
+    statusSelect.appendChild(optOn);
+    statusLabel.appendChild(statusSpan);
+    statusLabel.appendChild(statusSelect);
+
+    const phoneLabel = document.createElement("label");
+    phoneLabel.className = "field";
+    const phoneSpan = document.createElement("span");
+    const phoneInput = document.createElement("input");
+    phoneInput.type = "text";
+    phoneInput.name = "price_call_redirect_phone";
+    phoneInput.id = "price-call-redirect-phone";
+    phoneInput.placeholder = "01743-945926, 01600-709450";
+    phoneLabel.appendChild(phoneSpan);
+    phoneLabel.appendChild(phoneInput);
+
+    grid.appendChild(statusLabel);
+    grid.appendChild(phoneLabel);
+
+    const msgLabel = document.createElement("label");
+    msgLabel.className = "field";
+    const msgSpan = document.createElement("span");
+    const msgArea = document.createElement("textarea");
+    msgArea.name = "price_call_redirect_message";
+    msgArea.id = "price-call-redirect-message";
+    msgArea.rows = 3;
+    msgLabel.appendChild(msgSpan);
+    msgLabel.appendChild(msgArea);
+
+    sampleBtn.addEventListener("click", () => {
+      if (!msgArea.value.trim()) {
+        msgArea.value = SAMPLE_BN_PRICE_CALL_TEXT;
+      }
+      statusSelect.value = "true";
+      phoneInput.focus();
+    });
+
+    wrap.appendChild(topRow);
+    wrap.appendChild(grid);
+    wrap.appendChild(msgLabel);
+
+    const replyLangSec = document.getElementById("reply-language-section");
+    if (replyLangSec && replyLangSec.parentNode === aiForm) {
+      aiForm.insertBefore(wrap, replyLangSec.nextSibling);
+    } else {
+      const promptField = aiForm.querySelector('textarea[name="system_prompt"]');
+      const promptWrapper = promptField ? promptField.closest("label.field") : null;
+      if (promptWrapper && promptWrapper.parentNode === aiForm) {
+        aiForm.insertBefore(wrap, promptWrapper);
+      } else {
+        aiForm.appendChild(wrap);
+      }
+    }
+
+    function renderPriceRedirectCopy() {
+      const copy = UI_COPY[currentLang];
+      h4.textContent = copy.priceRedirectTitle;
+      sub.textContent = copy.priceRedirectSub;
+      sampleBtn.textContent = copy.priceRedirectSampleBtn;
+      statusSpan.textContent = copy.priceRedirectStatusLabel;
+      optOff.textContent = copy.priceRedirectOffOpt;
+      optOn.textContent = copy.priceRedirectOnOpt;
+      phoneSpan.textContent = copy.priceRedirectPhoneLabel;
+      msgSpan.textContent = copy.priceRedirectMsgLabel;
+    }
+
+    renderPriceRedirectCopy();
+    langListeners.push(renderPriceRedirectCopy);
+
+    safeFetchJson("/api/settings").then((s) => {
+      if (!s) return;
+      if (typeof s.price_call_redirect_enabled === "string") {
+        statusSelect.value = s.price_call_redirect_enabled === "true" ? "true" : "false";
+      }
+      if (typeof s.price_call_redirect_phone === "string" && !phoneInput.value) {
+        phoneInput.value = s.price_call_redirect_phone;
+      }
+      if (typeof s.price_call_redirect_message === "string" && !msgArea.value) {
+        msgArea.value = s.price_call_redirect_message;
       }
     });
   }
@@ -2479,6 +2633,7 @@
     initWelcomeMessageSection();
     initAutoResumeSection();
     initReplyLanguageSection();
+    initPriceCallRedirectSection();
     initKbStarterTemplates();
     initChannelsBeginnerGuide();
     initCommandPalette();
