@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app import backup_manager, business_hours, handoff, kb_importer, lead_extractor, llm_client, meta_client, meta_compliance, meta_oauth, price_redirect, telegram_client, whatsapp_qr_bridge
+from app import backup_manager, business_hours, handoff, kb_importer, lead_extractor, llm_client, meta_client, meta_compliance, meta_oauth, price_redirect, processor, telegram_client, whatsapp_qr_bridge
 from app.config import (
     COOKIE_SECURE,
     LOGIN_LOCKOUT_SECONDS,
@@ -1784,7 +1784,36 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
         _: dict = Depends(require_user),
         repo: Database = Depends(get_db),
     ) -> list[dict[str, Any]]:
-        return repo.list_contacts(platform=platform, search=search, tag=tag)
+        contacts = repo.list_contacts(platform=platform, search=search, tag=tag)
+        settings = repo.get_all_settings(masked=False)
+        for c in contacts:
+            c["auto_resume_status"] = processor.compute_auto_resume_status(c, settings)
+        return contacts
+
+    @app.post("/api/contacts/resume-all-paused")
+    async def api_resume_all_paused_contacts(
+        platform: str | None = Query(default=None),
+        _: dict = Depends(require_user),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        plat = platform if platform in ("whatsapp", "messenger") else None
+        resumed = repo.resume_all_paused_contacts(platform=plat)
+        if resumed > 0:
+            repo.add_webhook_log(
+                plat or "all",
+                "bulk_resumed_ai",
+                200,
+                f"Bulk resumed AI for {resumed} paused contact(s)",
+            )
+            await app.state.realtime.broadcast(
+                "contact_updated",
+                {
+                    "bulk_resumed": resumed,
+                    "platform": plat or "all",
+                    "reason": "Manual bulk resume from Inbox",
+                },
+            )
+        return {"ok": True, "resumed": resumed, "platform": plat or "all"}
 
     @app.patch("/api/contacts/{contact_id}/tags")
     async def api_update_contact_tags(
@@ -1924,6 +1953,8 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
                             contact = refreshed
             except Exception as exc:
                 logger.debug("Auto-enrich on inbox open skipped for contact %s: %s", contact_id, exc)
+        settings_for_resume = repo.get_all_settings(masked=False)
+        contact["auto_resume_status"] = processor.compute_auto_resume_status(contact, settings_for_resume)
         return {
             "contact": contact,
             "messages": repo.get_contact_messages(contact_id, limit=100),
