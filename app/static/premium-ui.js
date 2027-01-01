@@ -3190,6 +3190,189 @@
     langListeners.push(render);
   }
 
+
+  // ── v2.26.38: Overview Failed Outbound Messages Bulk Retry Recovery Card ──
+  function initOverviewFailedMessagesCard() {
+    const overviewTab = document.getElementById("tab-overview");
+    if (!overviewTab || document.getElementById("overview-failed-messages-card")) return;
+
+    const card = document.createElement("div");
+    card.id = "overview-failed-messages-card";
+    card.className = "card hidden";
+    card.style.marginTop = "16px";
+    card.style.marginBottom = "16px";
+
+    const header = document.createElement("div");
+    header.className = "card-header";
+    header.style.display = "flex";
+    header.style.flexWrap = "wrap";
+    header.style.alignItems = "center";
+    header.style.justifyContent = "space-between";
+    header.style.gap = "10px";
+
+    const titleWrap = document.createElement("div");
+    const titleEl = document.createElement("h3");
+    titleEl.style.margin = "0";
+    const subEl = document.createElement("div");
+    subEl.className = "muted small";
+    titleWrap.appendChild(titleEl);
+    titleWrap.appendChild(subEl);
+
+    const actions = document.createElement("div");
+    actions.style.display = "flex";
+    actions.style.flexWrap = "wrap";
+    actions.style.alignItems = "center";
+    actions.style.gap = "8px";
+
+    const retryWaBtn = document.createElement("button");
+    retryWaBtn.type = "button";
+    retryWaBtn.className = "btn btn-sm btn-secondary hidden";
+
+    const retryFbBtn = document.createElement("button");
+    retryFbBtn.type = "button";
+    retryFbBtn.className = "btn btn-sm btn-secondary hidden";
+
+    const retryAllBtn = document.createElement("button");
+    retryAllBtn.type = "button";
+    retryAllBtn.id = "overview-retry-all-btn";
+    retryAllBtn.className = "btn btn-sm btn-primary";
+
+    actions.appendChild(retryWaBtn);
+    actions.appendChild(retryFbBtn);
+    actions.appendChild(retryAllBtn);
+
+    header.appendChild(titleWrap);
+    header.appendChild(actions);
+
+    const statusLine = document.createElement("div");
+    statusLine.className = "muted small";
+    statusLine.style.padding = "0 16px 12px 16px";
+    statusLine.style.display = "none";
+
+    card.appendChild(header);
+    card.appendChild(statusLine);
+
+    const guardrailsCard = document.getElementById("overview-guardrails-card");
+    if (guardrailsCard && guardrailsCard.parentNode === overviewTab) {
+      overviewTab.insertBefore(card, guardrailsCard);
+    } else {
+      overviewTab.insertBefore(card, overviewTab.firstChild);
+    }
+
+    let items = [];
+    let busy = false;
+
+    function isBn() {
+      return currentLang === "bn";
+    }
+
+    function render() {
+      const bn = isBn();
+      const total = items.length;
+      if (total === 0) {
+        if (!statusLine.textContent) card.classList.add("hidden");
+        return;
+      }
+      card.classList.remove("hidden");
+      const waCount = items.filter((m) => (m.platform || "").toLowerCase() === "whatsapp").length;
+      const fbCount = items.filter((m) => (m.platform || "").toLowerCase() === "messenger").length;
+
+      titleEl.textContent = bn
+        ? `ব্যর্থ মেসেজ রিকভারি (${total})`
+        : `Failed Outbound Recovery (${total})`;
+      subEl.textContent = bn
+        ? `WhatsApp: ${waCount} • Messenger: ${fbCount} — এক ক্লিকে আবার পাঠান`
+        : `WhatsApp: ${waCount} • Messenger: ${fbCount} — retry delivery in one click`;
+
+      retryAllBtn.disabled = busy;
+      retryAllBtn.textContent = busy
+        ? bn
+          ? "পাঠানো হচ্ছে..."
+          : "Retrying..."
+        : bn
+        ? `সবগুলো রিট্রাই (${total})`
+        : `Retry All (${total})`;
+
+      if (waCount > 0 && fbCount > 0) {
+        retryWaBtn.classList.remove("hidden");
+        retryWaBtn.disabled = busy;
+        retryWaBtn.textContent = bn ? `WhatsApp (${waCount})` : `Retry WA (${waCount})`;
+        retryFbBtn.classList.remove("hidden");
+        retryFbBtn.disabled = busy;
+        retryFbBtn.textContent = bn ? `Messenger (${fbCount})` : `Retry FB (${fbCount})`;
+      } else {
+        retryWaBtn.classList.add("hidden");
+        retryFbBtn.classList.add("hidden");
+      }
+    }
+
+    async function fetchFailed() {
+      try {
+        const resp = await fetch("/api/messages/failed?limit=200", { credentials: "same-origin" });
+        if (!resp.ok) return;
+        const data = await resp.json();
+        items = Array.isArray(data) ? data : [];
+        if (items.length === 0) {
+          card.classList.add("hidden");
+          statusLine.style.display = "none";
+          statusLine.textContent = "";
+        } else {
+          render();
+        }
+      } catch (_err) {
+        // Silent when unauthenticated
+      }
+    }
+
+    async function runBulkRetry(platform) {
+      if (busy || items.length === 0) return;
+      busy = true;
+      render();
+      try {
+        const resp = await fetch("/api/messages/retry-all", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ platform: platform || null, limit: 20 }),
+        });
+        if (!resp.ok) {
+          const err = await resp.json().catch(() => ({}));
+          statusLine.style.display = "block";
+          statusLine.textContent = err.detail || (isBn() ? "রিট্রাই ব্যর্থ হয়েছে।" : "Bulk retry failed.");
+        } else {
+          const res = await resp.json();
+          statusLine.style.display = "block";
+          statusLine.textContent = isBn()
+            ? `সম্পন্ন: সফল ${res.succeeded}টি, ব্যর্থ ${res.failed}টি, বাকি ${res.remaining}টি।`
+            : `Done: ${res.succeeded} sent, ${res.failed} failed, ${res.remaining} remaining.`;
+          await fetchFailed();
+          if (res.remaining === 0) {
+            card.classList.remove("hidden");
+            statusLine.style.display = "block";
+          }
+        }
+      } catch (_err) {
+        statusLine.style.display = "block";
+        statusLine.textContent = isBn() ? "নেটওয়ার্ক ত্রুটি হয়েছে।" : "Network error while retrying.";
+      } finally {
+        busy = false;
+        render();
+      }
+    }
+
+    retryAllBtn.addEventListener("click", () => runBulkRetry(null));
+    retryWaBtn.addEventListener("click", () => runBulkRetry("whatsapp"));
+    retryFbBtn.addEventListener("click", () => runBulkRetry("messenger"));
+
+    const refreshBtn = document.getElementById("refresh-btn");
+    if (refreshBtn) refreshBtn.addEventListener("click", fetchFailed);
+    const overviewNav = document.querySelector('.nav-item[data-tab="overview"]');
+    if (overviewNav) overviewNav.addEventListener("click", fetchFailed);
+
+    fetchFailed();
+    langListeners.push(render);
+  }
+
   function boot() {
     initBrandLogo();
     applyTheme(resolveInitialTheme());
@@ -3214,6 +3397,7 @@
     initInboxAutoResumeControls();
     initTelegramCommandsCheatSheet();
     initOverviewGuardrailsCard();
+    initOverviewFailedMessagesCard();
     initKbStarterTemplates();
     initChannelsBeginnerGuide();
     initCommandPalette();
