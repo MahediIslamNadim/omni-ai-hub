@@ -104,6 +104,8 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "clinic_daily_slot_limit": "0",
     "clinic_closed_date_notice": "",
     "backup_retention_count": "14",
+    "welcome_message_enabled": "false",
+    "welcome_message_text": "",
 }
 
 VALID_USER_ROLES = {"admin", "agent"}
