@@ -36,7 +36,7 @@ from typing import Any
 
 import httpx
 
-from app import daily_digest, database as _db_mod, knowledge_gaps, processor, telegram_client
+from app import daily_digest, database as _db_mod, delivery_dlq_audit, knowledge_gaps, processor, telegram_client
 
 _db_mod.DEFAULT_SETTINGS.setdefault("telegram_commands_enabled", "true")
 
@@ -156,6 +156,8 @@ def get_command_catalog() -> list[dict[str, str]]:
         {"cmd": "/resume <id>", "en": "Resume AI auto-reply for one contact", "bn": "নির্দিষ্ট কাস্টমারের AI চালু করুন"},
         {"cmd": "/resume_all [whatsapp|messenger]", "en": "Bulk-resume all paused AI chats", "bn": "এক কমান্ডে সব পজড AI চালু করুন"},
         {"cmd": "/pause <id>", "en": "Pause AI auto-reply for one contact", "bn": "নির্দিষ্ট কাস্টমারের AI পজ করুন"},
+        {"cmd": "/failed", "en": "List failed outbound messages (WhatsApp & Messenger)", "bn": "ব্যর্থ আউটবাউন্ড মেসেজের তালিকা দেখুন"},
+        {"cmd": "/retry_failed [whatsapp|messenger]", "en": "Bulk-retry failed outbound messages", "bn": "এক কমান্ডে ব্যর্থ মেসেজগুলো রিসেন্ড করুন"},
         {"cmd": "/auto_resume <min|on|off>", "en": "Configure Human Takeover Auto-Resume timer", "bn": "Auto-Resume মিনিট (যেমন ৩০) বা ON/OFF সেট করুন"},
         {"cmd": "/lang <bn|en|auto>", "en": "Lock AI reply language (Bengali/English/Auto)", "bn": "AI রিপ্লাইয়ের ভাষা (bn/en/auto) সেট করুন"},
         {"cmd": "/price_call <on|off|phone>", "en": "Toggle Price Direct-Call Redirect or update phone", "bn": "দাম জানতে কল রিডাইরেক্ট চালু/বন্ধ বা নম্বর বদলান"},
@@ -177,6 +179,8 @@ def _format_help(business_name: str) -> str:
         "/resume <id> — নির্দিষ্ট কাস্টমারের AI পুনরায় চালু করুন\n"
         "/resume_all [whatsapp|messenger] — সব পজড কাস্টমারের AI একসাথে চালু করুন\n"
         "/pause <id> — নির্দিষ্ট কাস্টমারের AI পজ করুন\n"
+        "/failed — ব্যর্থ আউটবাউন্ড মেসেজের তালিকা দেখুন\n"
+        "/retry_failed [whatsapp|messenger] — ব্যর্থ মেসেজগুলো একসাথে রিসেন্ড করুন\n"
         "/auto_resume <মিনিট|on|off> — Auto-Resume টাইমার সেট করুন (যেমন: /auto_resume 30)\n"
         "/lang <bn|en|auto> — AI রিপ্লাইয়ের ভাষা লক করুন (bn/en/auto)\n"
         "/price_call <on|off|ফোন> — দাম জানতে সরাসরি কল রিডাইরেক্ট নিয়ন্ত্রণ করুন\n"
@@ -226,6 +230,11 @@ def _format_status(db: Any, settings: dict[str, Any]) -> str:
                 (f"{today_prefix}%",),
             ).fetchone()[0]
         )
+        failed_total = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM messages WHERE direction = 'outbound' AND status = 'failed'"
+            ).fetchone()[0]
+        )
         leads_today = int(
             conn.execute(
                 "SELECT COUNT(*) FROM leads WHERE created_at LIKE ?",
@@ -252,7 +261,8 @@ def _format_status(db: Any, settings: dict[str, Any]) -> str:
         f"AI Paused Chats: {paused_cnt} | ওপেন Knowledge Gaps: {open_gaps_cnt}\n"
         f"আজকের ইনবাউন্ড: {inbound_today} | AI রিপ্লাই: {ai_today} | অ্যাডমিন: {human_today}\n"
         f"আজকের নতুন লিড/বুকিং: {leads_today}\n"
-        f"ব্যর্থ আউটবাউন্ড (আজ): {failed_today}"
+        f"ব্যর্থ আউটবাউন্ড (আজ / মোট): {failed_today} / {failed_total}"
+        + ("\nরিসেন্ড করতে: /retry_failed" if failed_total > 0 else "")
     )
 
 
@@ -313,6 +323,27 @@ def _format_gaps(db: Any) -> str:
     return "\n".join(lines)
 
 
+def _format_failed(db: Any, limit: int = 10) -> str:
+    failed = db.list_failed_messages(limit=200)
+    if not failed:
+        return "✅ এই মুহূর্তে কোনো ব্যর্থ আউটবাউন্ড মেসেজ নেই।"
+    wa_cnt = sum(1 for m in failed if (m.get("platform") or "").lower() == "whatsapp")
+    fb_cnt = sum(1 for m in failed if (m.get("platform") or "").lower() == "messenger")
+    lines = [
+        f"⚠️ ব্যর্থ আউটবাউন্ড মেসেজ (মোট {len(failed)}টি — WhatsApp: {wa_cnt} | Messenger: {fb_cnt}):"
+    ]
+    for m in failed[: max(1, int(limit))]:
+        plat = str(m.get("platform") or "unknown").upper()
+        name = m.get("display_name") or m.get("external_id") or f"Contact #{m.get('contact_id')}"
+        preview = re.sub(r"\s+", " ", str(m.get("content") or "")).strip()[:45]
+        err = delivery_dlq_audit.sanitize_error_snippet(str(m.get("error_detail") or ""), max_len=60)
+        lines.append(f"• #{m['id']} [{plat}] {name}: \"{preview}\" ({err})")
+    if len(failed) > limit:
+        lines.append(f"... আরও {len(failed) - limit}টি ব্যর্থ মেসেজ আছে।")
+    lines.append("\nসব রিসেন্ড করতে: /retry_failed | শুধু WhatsApp: /retry_failed whatsapp")
+    return "\n".join(lines)
+
+
 async def handle_admin_command(
     db: Any,
     text: str,
@@ -334,6 +365,34 @@ async def handle_admin_command(
 
     if cmd == "/paused":
         return "paused", _format_paused(db, cfg)
+
+    if cmd == "/failed":
+        return "failed", _format_failed(db)
+
+    if cmd == "/retry_failed":
+        plat = args[0].strip().lower() if args else ""
+        if plat and plat not in ("whatsapp", "messenger"):
+            return (
+                "retry_failed_invalid",
+                "⚠️ সঠিক ফরম্যাট: /retry_failed অথবা /retry_failed whatsapp অথবা /retry_failed messenger",
+            )
+        res = await delivery_dlq_audit.retry_failed_messages_batch(
+            db,
+            platform=plat or None,
+            limit=20,
+            actor="telegram_admin",
+            settings=cfg,
+            event_type="telegram_cmd_retry_failed",
+        )
+        scope_label = plat.upper() if plat else "সব প্ল্যাটফর্ম"
+        if res["attempted"] == 0:
+            return "retry_failed", f"✅ {scope_label}-এ কোনো ব্যর্থ আউটবাউন্ড মেসেজ নেই।"
+        return (
+            "retry_failed",
+            f"🔄 ব্যর্থ মেসেজ রিসেন্ড সম্পন্ন ({scope_label}):\n"
+            f"• চেষ্টা: {res['attempted']} | সফল: {res['succeeded']} | ব্যর্থ: {res['failed']}\n"
+            f"• এখনো বাকি (মোট): {res['remaining']}টি",
+        )
 
     if cmd == "/leads":
         return "leads", _format_leads(db)

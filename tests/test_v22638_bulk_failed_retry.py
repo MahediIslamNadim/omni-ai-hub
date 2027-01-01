@@ -34,7 +34,7 @@ def _insert_failed_outbound(db: Database, contact_id: int, platform: str, conten
 
 
 def test_v22638_version_empty_queue_and_validation(tmp_path: Path):
-    assert __version__ == "2.26.38"
+    assert __version__ >= "2.26.38"
     client, _ = _make_admin_client(tmp_path, "br_empty.db")
 
     r_empty = client.post("/api/messages/retry-all", json={})

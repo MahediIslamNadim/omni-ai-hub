@@ -19,7 +19,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
-from app import retry_queue
+from app import meta_client, retry_queue
 
 _SECRET_PATTERNS = (
     re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._\-]{10,}"),
@@ -315,4 +315,132 @@ def purge_old_dlq_entries(
     return {
         "purged_count": deleted,
         "cutoff_iso": cutoff_iso,
+    }
+
+
+async def retry_failed_messages_batch(
+    repo: Any,
+    *,
+    platform: Optional[str] = None,
+    limit: int = 20,
+    actor: str = "system",
+    realtime: Any = None,
+    settings: Optional[Dict[str, Any]] = None,
+    event_type: str = "message_retry_all",
+) -> Dict[str, Any]:
+    """Retry up to `limit` failed outbound messages across WhatsApp and/or Messenger.
+
+    Shared by both the Dashboard `POST /api/messages/retry-all` endpoint and
+    Telegram Admin `/retry_failed` command so delivery, audit logging, and
+    real-time inbox updates stay 100% consistent.
+    """
+    platform_filter = (platform or "").strip().lower() or None
+    if platform_filter is not None and platform_filter not in ("whatsapp", "messenger"):
+        raise ValueError("Platform must be 'whatsapp', 'messenger', or omitted.")
+
+    bounded_limit = max(1, min(50, int(limit)))
+    all_failed = repo.list_failed_messages(limit=200)
+    if platform_filter:
+        matching = [
+            m for m in all_failed if (m.get("platform") or "").lower() == platform_filter
+        ]
+    else:
+        matching = list(all_failed)
+
+    targets = matching[:bounded_limit]
+    cfg = settings if settings is not None else repo.get_all_settings(masked=False)
+    succeeded = 0
+    failed_count = 0
+    results: List[Dict[str, Any]] = []
+
+    for msg in targets:
+        mid = int(msg["id"])
+        cid = int(msg["contact_id"])
+        contact = repo.get_contact(cid)
+        if not contact:
+            failed_count += 1
+            results.append(
+                {
+                    "message_id": mid,
+                    "contact_id": cid,
+                    "platform": msg.get("platform", ""),
+                    "ok": False,
+                    "error": "Contact not found.",
+                }
+            )
+            continue
+
+        plat = contact["platform"]
+        try:
+            if plat == "whatsapp":
+                sent_ids = await meta_client.send_whatsapp_text(
+                    phone_number_id=cfg.get("whatsapp_phone_number_id", ""),
+                    access_token=cfg.get("whatsapp_access_token", ""),
+                    provider=cfg.get("whatsapp_provider", "cloud_api"),
+                    qr_bridge_url=cfg.get("whatsapp_qr_bridge_url", ""),
+                    qr_bridge_secret=cfg.get("whatsapp_qr_bridge_secret", ""),
+                    recipient_phone=contact["external_id"],
+                    text=msg["content"],
+                )
+            else:
+                sent_ids = await meta_client.send_messenger_text(
+                    page_access_token=cfg.get("messenger_page_token", ""),
+                    recipient_psid=contact["external_id"],
+                    text=msg["content"],
+                )
+            ext_id = sent_ids[0] if sent_ids else None
+            updated = repo.mark_message_retry_result(
+                mid, success=True, external_msg_id=ext_id
+            )
+            succeeded += 1
+            results.append(
+                {
+                    "message_id": mid,
+                    "contact_id": cid,
+                    "platform": plat,
+                    "ok": True,
+                    "error": None,
+                }
+            )
+            if realtime is not None:
+                await realtime.broadcast(
+                    "message_updated",
+                    {"contact_id": cid, "message": updated},
+                )
+        except Exception as exc:
+            updated = repo.mark_message_retry_result(
+                mid, success=False, error_detail=str(exc)
+            )
+            failed_count += 1
+            results.append(
+                {
+                    "message_id": mid,
+                    "contact_id": cid,
+                    "platform": plat,
+                    "ok": False,
+                    "error": str(exc),
+                }
+            )
+            if realtime is not None:
+                await realtime.broadcast(
+                    "message_updated",
+                    {"contact_id": cid, "message": updated},
+                )
+
+    remaining = len(repo.list_failed_messages(limit=200))
+    scope = platform_filter or "all"
+    repo.add_webhook_log(
+        "system",
+        event_type,
+        200,
+        f"Bulk retry ({scope}) by {actor}: attempted={len(targets)} succeeded={succeeded} failed={failed_count} remaining={remaining}",
+    )
+    return {
+        "ok": True,
+        "platform": platform_filter,
+        "attempted": len(targets),
+        "succeeded": succeeded,
+        "failed": failed_count,
+        "remaining": remaining,
+        "results": results,
     }
