@@ -942,6 +942,18 @@ class Database:
             row = conn.execute("SELECT * FROM contacts WHERE id = ?", (contact_id,)).fetchone()
             return dict(row)
 
+    def resume_all_paused_contacts(self, platform: str | None = None) -> int:
+        """Resume AI auto-reply for all currently paused contacts (optionally filtered by platform)."""
+        with self.connect() as conn:
+            if platform in ("whatsapp", "messenger"):
+                cur = conn.execute(
+                    "UPDATE contacts SET ai_paused = 0 WHERE ai_paused = 1 AND platform = ?",
+                    (platform,),
+                )
+            else:
+                cur = conn.execute("UPDATE contacts SET ai_paused = 0 WHERE ai_paused = 1")
+            return int(cur.rowcount or 0)
+
     def message_exists(self, external_msg_id: str | None) -> bool:
         if not external_msg_id:
             return False
