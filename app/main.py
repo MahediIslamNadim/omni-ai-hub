@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app import backup_manager, business_hours, handoff, kb_importer, lead_extractor, llm_client, meta_client, meta_compliance, meta_oauth, telegram_client, whatsapp_qr_bridge
+from app import backup_manager, business_hours, handoff, kb_importer, lead_extractor, llm_client, meta_client, meta_compliance, meta_oauth, price_redirect, telegram_client, whatsapp_qr_bridge
 from app.config import (
     COOKIE_SECURE,
     LOGIN_LOCKOUT_SECONDS,
@@ -171,6 +171,7 @@ class SimulateAIPayload(BaseModel):
     platform: str = Field(default="whatsapp")
     customer_name: str = Field(default="Test Customer", max_length=120)
     run_llm: bool = True
+    is_first_message: bool = False
 
 
 class ModelChatMessage(BaseModel):
@@ -1120,18 +1121,46 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
         _: dict = Depends(require_admin),
         repo: Database = Depends(get_db),
     ) -> dict[str, Any]:
-        """Full-pipeline dry-run simulator (Business Hours, Handoff, Lead Capture, KB, optional LLM) with zero Meta/DB side effects."""
+        """Full-pipeline dry-run simulator (Business Hours, Welcome SMS, Handoff, Price Redirect, Lead Capture, KB, optional LLM) with zero Meta/DB side effects."""
         settings = repo.get_all_settings(masked=False)
         kb_entries = repo.list_kb(only_enabled=True)
         platform = body.platform if body.platform in ("whatsapp", "messenger") else "whatsapp"
 
         schedule = business_hours.evaluate_business_hours(settings)
+        welcome_enabled = settings.get("welcome_message_enabled", "false") == "true"
+        welcome_text = (settings.get("welcome_message_text") or "").strip()
+        welcome_triggered = bool(body.is_first_message and welcome_enabled and welcome_text)
+
         handoff_enabled = settings.get("auto_handoff_enabled", "true") == "true"
+        handoff_keywords = settings.get("handoff_custom_keywords") or settings.get("handoff_keywords") or ""
         handoff_trigger = (
-            handoff.detect_handoff_trigger(body.message, settings.get("handoff_keywords", ""))
+            handoff.detect_handoff_trigger(body.message, custom_keywords=handoff_keywords)
             if handoff_enabled
             else None
         )
+        handoff_ack = (settings.get("handoff_ack_message") or settings.get("handoff_reply_message") or "").strip()
+
+        price_enabled = settings.get("price_call_redirect_enabled", "false") == "true"
+        price_inquiry = price_redirect.is_price_inquiry(body.message)
+        price_pure = price_redirect.is_pure_price_inquiry(body.message)
+        price_instant_triggered = bool(price_enabled and price_pure)
+        price_mode = (
+            "instant_redirect"
+            if price_instant_triggered
+            else ("llm_guardrail" if (price_enabled and price_inquiry) else "none")
+        )
+        price_reply_text = price_redirect.format_price_call_reply(settings) if price_enabled else ""
+
+        reply_lang = (settings.get("reply_language") or "auto").strip().lower()
+        if reply_lang not in ("auto", "bn", "en"):
+            reply_lang = "auto"
+
+        auto_resume_enabled = settings.get("auto_resume_enabled", "true") == "true"
+        try:
+            auto_resume_minutes = max(5, min(1440, int(settings.get("auto_resume_minutes") or "30")))
+        except ValueError:
+            auto_resume_minutes = 30
+
         lead_enabled = settings.get("lead_capture_enabled", "true") == "true"
         extracted = (
             lead_extractor.extract_lead_from_chat(
@@ -1145,28 +1174,32 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
         )
         matched_kb = llm_client.retrieve_relevant_kb(body.message, kb_entries, top_k=5)
 
+        deterministic_reason = ""
+        deterministic_reply = ""
+        if schedule.action == "pause_silent":
+            deterministic_reason = f"Outside business hours ({schedule.reason}) — AI silent pause"
+            deterministic_reply = ""
+        elif schedule.action == "send_away_message":
+            deterministic_reason = f"Outside business hours ({schedule.reason}) — away message would be sent"
+            deterministic_reply = schedule.away_message
+        elif welcome_triggered:
+            deterministic_reason = "Auto Welcome Message (First SMS) — 0 LLM tokens"
+            deterministic_reply = welcome_text
+        elif handoff_trigger is not None:
+            deterministic_reason = f"Auto-handoff would pause AI ({handoff_trigger.reason})"
+            deterministic_reply = handoff_ack
+        elif price_instant_triggered:
+            deterministic_reason = "Price/Fee Direct-Call Redirect — 0 LLM tokens"
+            deterministic_reply = price_reply_text
+
         llm_block: dict[str, Any] | None = None
         if body.run_llm:
-            if handoff_trigger is not None:
+            if deterministic_reason:
                 llm_block = {
                     "ok": False,
                     "skipped": True,
-                    "skipped_reason": f"Auto-handoff would pause AI ({handoff_trigger.reason})",
-                    "reply": (settings.get("handoff_reply_message") or "").strip(),
-                }
-            elif schedule.action == "pause_silent":
-                llm_block = {
-                    "ok": False,
-                    "skipped": True,
-                    "skipped_reason": f"Outside business hours ({schedule.reason}) — AI silent pause",
-                    "reply": "",
-                }
-            elif schedule.action == "send_away_message":
-                llm_block = {
-                    "ok": False,
-                    "skipped": True,
-                    "skipped_reason": f"Outside business hours ({schedule.reason}) — away message would be sent",
-                    "reply": schedule.away_message,
+                    "skipped_reason": deterministic_reason,
+                    "reply": deterministic_reply,
                 }
             else:
                 llm_settings = dict(settings)
@@ -1220,6 +1253,25 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
         return {
             "platform": platform,
             "business_hours": schedule.to_dict(),
+            "welcome_message": {
+                "enabled": welcome_enabled,
+                "is_first_message": body.is_first_message,
+                "triggered": welcome_triggered,
+            },
+            "price_call_redirect": {
+                "enabled": price_enabled,
+                "detected": price_inquiry,
+                "triggered": price_instant_triggered,
+                "mode": price_mode,
+                "phone": (settings.get("price_call_redirect_phone") or "").strip(),
+            },
+            "reply_language": reply_lang,
+            "auto_resume": {
+                "enabled": auto_resume_enabled,
+                "minutes": auto_resume_minutes,
+            },
+            "predicted_reply": deterministic_reply,
+            "predicted_reason": deterministic_reason,
             "handoff": {
                 "enabled": handoff_enabled,
                 "triggered": handoff_trigger is not None,
