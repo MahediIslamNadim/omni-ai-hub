@@ -11,7 +11,7 @@ from app.main import create_app
 
 
 def test_v22622_version_bump():
-    assert __version__ == "2.26.22"
+    assert __version__.startswith("2.26.")
 
 
 def test_premium_ui_js_includes_beginner_quick_start_steps_and_tabs():

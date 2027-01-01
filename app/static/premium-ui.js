@@ -1,6 +1,6 @@
 /* ==========================================================================
-   OmniAI Hub v2.26.22 — Theme Engine, Brand Logo, Beginner Quick-Start Guide
-   & Command Palette (Ctrl+K)
+   OmniAI Hub v2.26.23 — Theme Engine, Brand Logo, Beginner Quick-Start Guide,
+   1-Click Setup Troubleshooter & Command Palette (Ctrl+K)
    Zero External Dependencies, Strict CSP 'self' Compatible
    ========================================================================== */
 (function () {
@@ -183,6 +183,318 @@
 
   let quickStartRefreshFn = null;
   let quickStartExpandFn = null;
+  let openTroubleshooterFn = null;
+
+  /* --- Beginner-Friendly 1-Click Setup Troubleshooter & Plain-English Help --- */
+  const BEGINNER_FAQS = [
+    {
+      q: "Why isn't the AI replying to customer messages?",
+      a: "Check 3 quick things: (1) Master AI Auto-Reply switch is ON in Overview, (2) your AI API key & model are saved in AI Studio, and (3) WhatsApp or Messenger is enabled in Channels.",
+      cta: "Check AI Studio",
+      tab: "ai-studio",
+    },
+    {
+      q: "How do I pause AI and reply to a customer myself?",
+      a: "Open Live Inbox, select the customer's chat, and click the Pause AI / Human Takeover toggle. You can resume AI anytime with one click.",
+      cta: "Open Live Inbox",
+      tab: "inbox",
+    },
+    {
+      q: "How do I teach the AI my prices, address & services?",
+      a: "Go to Knowledge Base and add simple Question & Answer entries (or upload a CSV). The AI automatically reads those facts before replying.",
+      cta: "Open Knowledge Base",
+      tab: "kb",
+    },
+    {
+      q: "How do I back up my chats and settings safely?",
+      a: "Open Team & Backups to download a fresh database backup straight to your computer — no server commands required.",
+      cta: "Open Team & Backups",
+      tab: "team-backups",
+    },
+  ];
+
+  function mapCheckToTab(check) {
+    const haystack = [
+      check && check.id,
+      check && check.category,
+      check && check.title,
+      check && check.detail,
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+
+    if (/(llm|model|gemini|openai|groq|api_key|prompt|circuit)/.test(haystack)) {
+      return { tab: "ai-studio", label: "Fix in AI Studio" };
+    }
+    if (/(kb|knowledge|faq|catalog)/.test(haystack)) {
+      return { tab: "kb", label: "Fix in Knowledge Base" };
+    }
+    if (/(whatsapp|messenger|channel|webhook|bridge|meta|facebook|fb_)/.test(haystack)) {
+      return { tab: "channels", label: "Fix in Channels" };
+    }
+    if (/(handoff|paused|dlq|delivery|inbox|reply)/.test(haystack)) {
+      return { tab: "inbox", label: "Check Live Inbox" };
+    }
+    if (/(lead|order|sla|booking)/.test(haystack)) {
+      return { tab: "leads", label: "Check Leads" };
+    }
+    if (/(backup|auth|staff|password|security|session|database|db)/.test(haystack)) {
+      return { tab: "team-backups", label: "Open Team & Backups" };
+    }
+    return { tab: "overview", label: "Go to Overview" };
+  }
+
+  function initBeginnerTroubleshooter() {
+    if (document.getElementById("beginner-troubleshooter-modal")) return;
+
+    const backdrop = document.createElement("div");
+    backdrop.id = "beginner-troubleshooter-modal";
+    backdrop.setAttribute("role", "dialog");
+    backdrop.setAttribute("aria-modal", "true");
+    backdrop.setAttribute("aria-label", "1-Click Setup Troubleshooter");
+    backdrop.style.position = "fixed";
+    backdrop.style.inset = "0";
+    backdrop.style.zIndex = "1200";
+    backdrop.style.display = "none";
+    backdrop.style.alignItems = "center";
+    backdrop.style.justifyContent = "center";
+    backdrop.style.padding = "16px";
+    backdrop.style.background = "rgba(15, 23, 42, 0.62)";
+
+    const dialog = document.createElement("div");
+    dialog.className = "card";
+    dialog.style.width = "100%";
+    dialog.style.maxWidth = "680px";
+    dialog.style.maxHeight = "86vh";
+    dialog.style.overflowY = "auto";
+    dialog.style.padding = "20px 22px";
+    dialog.style.borderRadius = "16px";
+    dialog.style.background = "var(--surface, #ffffff)";
+    dialog.style.color = "var(--text, #0f172a)";
+    dialog.style.border = "1px solid var(--border, rgba(148,163,184,0.3))";
+
+    const topRow = document.createElement("div");
+    topRow.style.display = "flex";
+    topRow.style.alignItems = "flex-start";
+    topRow.style.justifyContent = "space-between";
+    topRow.style.gap = "12px";
+    topRow.style.marginBottom = "14px";
+
+    const headText = document.createElement("div");
+    const h3 = document.createElement("h3");
+    h3.textContent = "1-Click Setup Troubleshooter & Help";
+    h3.style.margin = "0";
+    h3.style.fontSize = "1.1rem";
+    h3.style.fontWeight = "700";
+
+    const sub = document.createElement("p");
+    sub.className = "muted small";
+    sub.textContent =
+      "Automatically checks your AI, Knowledge Base, Channels & Inbox — and shows 1-click fixes in plain language.";
+    sub.style.margin = "4px 0 0 0";
+    headText.appendChild(h3);
+    headText.appendChild(sub);
+
+    const topActions = document.createElement("div");
+    topActions.style.display = "flex";
+    topActions.style.gap = "8px";
+
+    const rerunBtn = document.createElement("button");
+    rerunBtn.type = "button";
+    rerunBtn.className = "btn btn-secondary btn-sm";
+    rerunBtn.textContent = "Re-Check";
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.id = "troubleshooter-close-btn";
+    closeBtn.className = "btn btn-secondary btn-sm";
+    closeBtn.textContent = "Close";
+
+    topActions.appendChild(rerunBtn);
+    topActions.appendChild(closeBtn);
+    topRow.appendChild(headText);
+    topRow.appendChild(topActions);
+
+    const summaryBar = document.createElement("div");
+    summaryBar.id = "troubleshooter-summary";
+    summaryBar.style.padding = "12px 14px";
+    summaryBar.style.borderRadius = "12px";
+    summaryBar.style.marginBottom = "14px";
+    summaryBar.style.fontWeight = "600";
+    summaryBar.style.fontSize = "0.92rem";
+    summaryBar.style.background = "rgba(16, 185, 129, 0.12)";
+    summaryBar.textContent = "Click Re-Check to scan your setup.";
+
+    const issuesContainer = document.createElement("div");
+    issuesContainer.id = "troubleshooter-issues";
+    issuesContainer.style.display = "flex";
+    issuesContainer.style.flexDirection = "column";
+    issuesContainer.style.gap = "10px";
+    issuesContainer.style.marginBottom = "16px";
+
+    const faqHeader = document.createElement("div");
+    faqHeader.textContent = "Quick Answers for Beginners";
+    faqHeader.style.fontWeight = "700";
+    faqHeader.style.fontSize = "0.95rem";
+    faqHeader.style.margin = "8px 0 10px 0";
+
+    const faqList = document.createElement("div");
+    faqList.style.display = "flex";
+    faqList.style.flexDirection = "column";
+    faqList.style.gap = "8px";
+
+    function closeModal() {
+      backdrop.style.display = "none";
+    }
+
+    BEGINNER_FAQS.forEach((item) => {
+      const details = document.createElement("details");
+      details.style.padding = "10px 12px";
+      details.style.borderRadius = "10px";
+      details.style.border = "1px solid var(--border, rgba(148,163,184,0.28))";
+      details.style.background = "var(--surface-2, rgba(148,163,184,0.06))";
+
+      const sum = document.createElement("summary");
+      sum.textContent = item.q;
+      sum.style.cursor = "pointer";
+      sum.style.fontWeight = "600";
+      sum.style.fontSize = "0.9rem";
+
+      const ans = document.createElement("p");
+      ans.className = "muted small";
+      ans.textContent = item.a;
+      ans.style.margin = "8px 0 10px 0";
+      ans.style.lineHeight = "1.45";
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-secondary btn-sm";
+      btn.textContent = item.cta;
+      btn.addEventListener("click", () => {
+        closeModal();
+        navigateToTab(item.tab);
+      });
+
+      details.appendChild(sum);
+      details.appendChild(ans);
+      details.appendChild(btn);
+      faqList.appendChild(details);
+    });
+
+    dialog.appendChild(topRow);
+    dialog.appendChild(summaryBar);
+    dialog.appendChild(issuesContainer);
+    dialog.appendChild(faqHeader);
+    dialog.appendChild(faqList);
+    backdrop.appendChild(dialog);
+    document.body.appendChild(backdrop);
+
+    async function runTroubleshooter() {
+      summaryBar.textContent = "Checking your setup...";
+      summaryBar.style.background = "rgba(148, 163, 184, 0.16)";
+      issuesContainer.textContent = "";
+
+      const report = await safeFetchJson("/api/intelligence/doctor?probe_bridge=false");
+      if (!report || !Array.isArray(report.checks)) {
+        summaryBar.textContent = "Sign in to your dashboard first to run the automatic setup check.";
+        summaryBar.style.background = "rgba(245, 158, 11, 0.16)";
+        return;
+      }
+
+      const checks = report.checks;
+      const score = typeof report.score === "number" ? report.score : 0;
+      const attention = checks.filter((c) => c.status === "fail" || c.status === "warn");
+      const okCount = checks.filter((c) => c.status === "ok").length;
+
+      if (attention.length === 0) {
+        summaryBar.textContent = `Everything looks great! Readiness Score: ${score}% (${okCount} checks passed).`;
+        summaryBar.style.background = "rgba(16, 185, 129, 0.16)";
+      } else {
+        summaryBar.textContent = `Readiness Score: ${score}% — ${attention.length} item(s) could use your attention (${okCount} already OK).`;
+        summaryBar.style.background = "rgba(245, 158, 11, 0.16)";
+      }
+
+      attention.forEach((chk) => {
+        const row = document.createElement("div");
+        row.style.padding = "12px 14px";
+        row.style.borderRadius = "12px";
+        row.style.border =
+          chk.status === "fail"
+            ? "1px solid rgba(239, 68, 68, 0.45)"
+            : "1px solid rgba(245, 158, 11, 0.45)";
+        row.style.background = "var(--surface-2, rgba(148,163,184,0.06))";
+        row.style.display = "flex";
+        row.style.flexWrap = "wrap";
+        row.style.alignItems = "center";
+        row.style.justifyContent = "space-between";
+        row.style.gap = "10px";
+
+        const info = document.createElement("div");
+        info.style.flex = "1 1 320px";
+
+        const badge = document.createElement("span");
+        badge.textContent = chk.status === "fail" ? "Needs Fix" : "Tip";
+        badge.style.display = "inline-block";
+        badge.style.fontSize = "0.7rem";
+        badge.style.fontWeight = "700";
+        badge.style.padding = "2px 8px";
+        badge.style.borderRadius = "999px";
+        badge.style.marginRight = "8px";
+        badge.style.background =
+          chk.status === "fail" ? "rgba(239, 68, 68, 0.16)" : "rgba(245, 158, 11, 0.18)";
+
+        const titleEl = document.createElement("span");
+        titleEl.textContent = chk.title || chk.id || "Setup Check";
+        titleEl.style.fontWeight = "700";
+        titleEl.style.fontSize = "0.92rem";
+
+        const headLine = document.createElement("div");
+        headLine.appendChild(badge);
+        headLine.appendChild(titleEl);
+
+        const detailEl = document.createElement("div");
+        detailEl.className = "muted small";
+        detailEl.textContent = chk.remediation || chk.detail || "";
+        detailEl.style.marginTop = "4px";
+        detailEl.style.lineHeight = "1.4";
+
+        info.appendChild(headLine);
+        info.appendChild(detailEl);
+
+        const target = mapCheckToTab(chk);
+        const fixBtn = document.createElement("button");
+        fixBtn.type = "button";
+        fixBtn.className = "btn btn-secondary btn-sm";
+        fixBtn.textContent = target.label;
+        fixBtn.addEventListener("click", () => {
+          closeModal();
+          navigateToTab(target.tab);
+        });
+
+        row.appendChild(info);
+        row.appendChild(fixBtn);
+        issuesContainer.appendChild(row);
+      });
+    }
+
+    function openModal() {
+      backdrop.style.display = "flex";
+      runTroubleshooter();
+    }
+
+    openTroubleshooterFn = openModal;
+    rerunBtn.addEventListener("click", runTroubleshooter);
+    closeBtn.addEventListener("click", closeModal);
+    backdrop.addEventListener("click", (e) => {
+      if (e.target === backdrop) closeModal();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && backdrop.style.display === "flex") {
+        closeModal();
+      }
+    });
+  }
 
   function initBeginnerQuickStart() {
     applyBeginnerNavHints();
@@ -277,8 +589,18 @@
 
     const actions = document.createElement("div");
     actions.style.display = "flex";
+    actions.style.flexWrap = "wrap";
     actions.style.alignItems = "center";
     actions.style.gap = "8px";
+
+    const helpBtn = document.createElement("button");
+    helpBtn.type = "button";
+    helpBtn.id = "troubleshooter-open-btn";
+    helpBtn.className = "btn btn-primary btn-sm";
+    helpBtn.textContent = "Fix-It Troubleshooter";
+    helpBtn.addEventListener("click", () => {
+      if (openTroubleshooterFn) openTroubleshooterFn();
+    });
 
     const checkBtn = document.createElement("button");
     checkBtn.type = "button";
@@ -290,6 +612,7 @@
     toggleBtn.id = "quickstart-toggle-btn";
     toggleBtn.className = "btn btn-secondary btn-sm";
 
+    actions.appendChild(helpBtn);
     actions.appendChild(checkBtn);
     actions.appendChild(toggleBtn);
     header.appendChild(titleWrap);
@@ -488,6 +811,14 @@
 
     cmds.push(
       {
+        id: "action:troubleshooter",
+        label: "Run 1-Click Setup Troubleshooter (Fix Issues)",
+        group: "Help",
+        run: () => {
+          if (openTroubleshooterFn) openTroubleshooterFn();
+        },
+      },
+      {
         id: "action:quickstart",
         label: "Show Quick Start Guide (4 Easy Steps)",
         group: "Help",
@@ -657,6 +988,7 @@
       sw.addEventListener("click", () => applyAccent(sw.getAttribute("data-accent")));
     });
     initMobileBottomNav();
+    initBeginnerTroubleshooter();
     initBeginnerQuickStart();
     initCommandPalette();
   }
