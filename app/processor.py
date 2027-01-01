@@ -502,6 +502,63 @@ def _parse_iso_utc(raw: str | None) -> datetime | None:
     return dt.astimezone(timezone.utc)
 
 
+def compute_auto_resume_status(
+    contact: dict[str, Any],
+    settings: dict[str, str],
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Compute live Auto-Resume AI countdown metadata for Inbox UI and API responses."""
+    paused = bool(contact.get("ai_paused"))
+    enabled = settings.get("auto_resume_enabled", "true") == "true"
+    try:
+        configured_minutes = max(5, min(1440, int(settings.get("auto_resume_minutes") or "30")))
+    except ValueError:
+        configured_minutes = 30
+
+    if not paused or not enabled:
+        return {
+            "paused": paused,
+            "enabled": enabled,
+            "configured_minutes": configured_minutes,
+            "remaining_minutes": None,
+            "ready_to_resume": False,
+            "resume_at": None,
+        }
+
+    ref_ts = contact.get("last_message_at") or contact.get("created_at")
+    last_dt = _parse_iso_utc(ref_ts)
+    if last_dt is None:
+        return {
+            "paused": True,
+            "enabled": True,
+            "configured_minutes": configured_minutes,
+            "remaining_minutes": configured_minutes,
+            "ready_to_resume": False,
+            "resume_at": None,
+        }
+
+    ref_now = now if now is not None else datetime.now(timezone.utc)
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=timezone.utc)
+    resume_dt = last_dt + timedelta(minutes=configured_minutes)
+    remaining_secs = (resume_dt - ref_now).total_seconds()
+    if remaining_secs <= 0:
+        remaining_minutes = 0
+        ready = True
+    else:
+        remaining_minutes = max(1, int((remaining_secs + 59) // 60))
+        ready = False
+
+    return {
+        "paused": True,
+        "enabled": True,
+        "configured_minutes": configured_minutes,
+        "remaining_minutes": remaining_minutes,
+        "ready_to_resume": ready,
+        "resume_at": resume_dt.isoformat(),
+    }
+
+
 def _should_auto_resume_ai(
     db: Database,
     contact: dict[str, Any],
