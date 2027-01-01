@@ -290,6 +290,7 @@ def collect_automation_health(db: Any) -> dict[str, Any]:
             "attention_count": attention_count,
         },
         "engines": engines,
+        "guardrails": collect_guardrails_status(db),
     }
 
 
@@ -322,4 +323,128 @@ def set_automation_engine_enabled(
         "setting_key": setting_key,
         "enabled": bool(enabled),
         "health": collect_automation_health(db),
+    }
+
+
+GUARDRAIL_LANGUAGE_LABELS: dict[str, str] = {
+    "bn": "বাংলা (bn)",
+    "en": "English (en)",
+    "auto": "Auto (Match Customer)",
+}
+
+
+def collect_guardrails_status(db: Any) -> dict[str, Any]:
+    """Return a concise live summary of the 4 core daily AI guardrails + paused chats (v2.26.37)."""
+    settings = db.get_all_settings(masked=False)
+    ai_master_on = str(settings.get("ai_master_enabled", "true")).lower() != "false"
+    wa_on = str(settings.get("whatsapp_enabled", "false")).lower() == "true"
+    fb_on = str(settings.get("messenger_enabled", "false")).lower() == "true"
+
+    welcome_enabled = str(settings.get("welcome_message_enabled", "false")).lower() == "true"
+    welcome_text = (settings.get("welcome_message_text") or "").strip()
+    welcome_preview = (welcome_text[:77] + "...") if len(welcome_text) > 80 else welcome_text
+
+    auto_resume_enabled = str(settings.get("auto_resume_enabled", "true")).lower() != "false"
+    try:
+        auto_resume_minutes = max(5, min(1440, int(settings.get("auto_resume_minutes") or 30)))
+    except (TypeError, ValueError):
+        auto_resume_minutes = 30
+
+    price_call_enabled = str(settings.get("price_call_redirect_enabled", "false")).lower() == "true"
+    price_call_phone = (settings.get("price_call_redirect_phone") or "").strip()
+
+    lang_raw = (settings.get("reply_language") or "bn").strip().lower()
+    if lang_raw not in GUARDRAIL_LANGUAGE_LABELS:
+        lang_raw = "bn"
+
+    with db.connect() as conn:
+        paused_count = int(_scalar(conn, "SELECT COUNT(*) FROM contacts WHERE ai_paused = 1"))
+
+    return {
+        "ai_master_enabled": ai_master_on,
+        "whatsapp_enabled": wa_on,
+        "messenger_enabled": fb_on,
+        "paused_contacts_count": paused_count,
+        "welcome_message": {
+            "enabled": welcome_enabled,
+            "configured": bool(welcome_text),
+            "preview": welcome_preview,
+        },
+        "auto_resume": {
+            "enabled": auto_resume_enabled,
+            "minutes": auto_resume_minutes,
+        },
+        "price_call_redirect": {
+            "enabled": price_call_enabled,
+            "phone": price_call_phone,
+        },
+        "reply_language": {
+            "mode": lang_raw,
+            "label": GUARDRAIL_LANGUAGE_LABELS[lang_raw],
+        },
+        "generated_at": _utc_iso(),
+    }
+
+
+def apply_guardrail_toggle(
+    db: Any,
+    key: str,
+    value: Any,
+    *,
+    actor: str = "admin",
+) -> dict[str, Any]:
+    """Validate and apply a 1-click guardrail toggle or setting update (v2.26.37)."""
+    clean_key = (key or "").strip().lower()
+    bool_keys = {
+        "welcome_message_enabled",
+        "auto_resume_enabled",
+        "price_call_redirect_enabled",
+    }
+
+    if clean_key in bool_keys:
+        if isinstance(value, bool):
+            norm_val = "true" if value else "false"
+        else:
+            sval = str(value).strip().lower()
+            if sval in {"true", "1", "on", "yes"}:
+                norm_val = "true"
+            elif sval in {"false", "0", "off", "no"}:
+                norm_val = "false"
+            else:
+                raise ValueError(f"Invalid boolean value '{value}' for {clean_key}.")
+        db.update_settings({clean_key: norm_val})
+    elif clean_key == "auto_resume_minutes":
+        try:
+            mins = int(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("auto_resume_minutes must be an integer between 5 and 1440.") from exc
+        if mins < 5 or mins > 1440:
+            raise ValueError("auto_resume_minutes must be between 5 and 1440.")
+        norm_val = str(mins)
+        db.update_settings({"auto_resume_enabled": "true", "auto_resume_minutes": norm_val})
+    elif clean_key == "reply_language":
+        lang = str(value or "").strip().lower()
+        if lang not in GUARDRAIL_LANGUAGE_LABELS:
+            raise ValueError("reply_language must be one of: bn, en, auto.")
+        norm_val = lang
+        db.update_settings({"reply_language": norm_val})
+    else:
+        raise ValueError(
+            f"Unsupported guardrail key '{clean_key}'. Allowed: welcome_message_enabled, "
+            "auto_resume_enabled, auto_resume_minutes, price_call_redirect_enabled, reply_language."
+        )
+
+    if hasattr(db, "add_webhook_log"):
+        db.add_webhook_log(
+            "system",
+            "guardrail_quick_toggle",
+            200,
+            f"{actor} set {clean_key}={norm_val}",
+        )
+
+    return {
+        "ok": True,
+        "key": clean_key,
+        "value": norm_val,
+        "guardrails": collect_guardrails_status(db),
     }
