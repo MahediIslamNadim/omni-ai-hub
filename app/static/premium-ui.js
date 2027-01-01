@@ -1,6 +1,7 @@
 /* ==========================================================================
-   OmniAI Hub v2.26.24 — Theme Engine, Brand Logo, Bilingual Beginner Guide
-   (EN / বাংলা), 1-Click Setup Troubleshooter, KB Starter Templates & Ctrl+K
+   OmniAI Hub v2.26.25 — Theme Engine, Brand Logo, Bilingual Beginner Guide
+   (EN / বাংলা), 1-Click Setup Troubleshooter, KB Starter Templates,
+   AI Studio Persona Presets + Simple View & Command Palette (Ctrl+K)
    Zero External Dependencies, Strict CSP 'self' Compatible
    ========================================================================== */
 (function () {
@@ -10,6 +11,7 @@
   const ACCENT_KEY = "omni_ui_accent";
   const QUICKSTART_COLLAPSED_KEY = "omni_quickstart_collapsed";
   const UI_LANG_KEY = "omni_ui_lang";
+  const AI_SIMPLE_MODE_KEY = "omni_ai_simple_mode";
   const VALID_ACCENTS = ["emerald", "ocean", "indigo", "graphite"];
 
   function resolveInitialLang() {
@@ -77,6 +79,13 @@
       kbStarterSub:
         "Not sure what to write? Pick a template below to pre-fill the form, edit your real details, and click Save Entry.",
       kbFilledNotice: "Template filled! Edit your real details below and click Save Entry.",
+      aiPresetTitle: "1-Click AI Personality Presets (No Prompt Writing Needed)",
+      aiPresetSub:
+        "Pick a ready-made reply style for your business below, review the prompt, and click Save AI Settings.",
+      aiPresetNotice: "AI personality applied! Review the System Prompt below and click Save AI Settings.",
+      aiSimpleOn: "Show Advanced Routing",
+      aiSimpleOff: "Switch to Simple View",
+      aiTestBtn: "Test Reply Simulator",
       tsTitle: "1-Click Setup Troubleshooter & Help",
       tsSub:
         "Automatically checks your AI, Knowledge Base, Channels & Inbox — and shows 1-click fixes in plain language.",
@@ -134,6 +143,13 @@
       kbStarterSub:
         "কী লিখবেন বুঝতে পারছেন না? নিচের যেকোনো বাটনে ক্লিক করে ফর্ম অটো-ফিল করুন, তারপর নিজের তথ্য বসিয়ে Save Entry দিন।",
       kbFilledNotice: "টেমপ্লেট লোড হয়েছে! নিচে আপনার আসল তথ্য বসিয়ে Save Entry বাটনে ক্লিক করুন।",
+      aiPresetTitle: "১-ক্লিক AI পার্সোনালিটি প্রিসেট (প্রম্পট লেখার ঝামেলা নেই)",
+      aiPresetSub:
+        "আপনার ব্যবসার ধরন অনুযায়ী নিচের যেকোনো প্রিসেটে ক্লিক করুন, তারপর Save AI Settings বাটনে ক্লিক করলেই কাজ শেষ।",
+      aiPresetNotice: "AI পার্সোনালিটি সেট হয়েছে! নিচে প্রম্পট দেখে Save AI Settings বাটনে ক্লিক করুন।",
+      aiSimpleOn: "অ্যাডভান্সড রাউটিং দেখুন",
+      aiSimpleOff: "সহজ ভিউ (Simple Mode)",
+      aiTestBtn: "রিপ্লাই টেস্ট করুন",
       tsTitle: "১-ক্লিক সেটআপ ট্রাবলশুটার ও হেল্প",
       tsSub:
         "আপনার AI, Knowledge Base, Channels ও Inbox অটো চেক করে সহজ ভাষায় সমাধান দেখায়।",
@@ -334,6 +350,191 @@
 
   function toggleGuideLanguage() {
     setGuideLanguage(currentLang === "bn" ? "en" : "bn");
+  }
+
+  /* --- 1-Click AI Studio Persona Presets & Simple View Toggle --- */
+  const AI_PERSONA_PRESETS = [
+    {
+      id: "clinic",
+      labelEn: "Clinic / Healthcare Receptionist",
+      labelBn: "ক্লিনিক / হেলথকেয়ার রিসেপশনিস্ট",
+      prompt:
+        "You are a warm, polite, and trustworthy clinic receptionist. Reply in the customer's language (Bengali, Banglish, or English) in 2-4 clear sentences using only verified facts from the Knowledge Base. For appointments/serials, politely ask for patient/parent name, age, phone number, and preferred date. Never prescribe medicine or give clinical diagnoses; for medical symptoms or post-op emergencies, politely escalate to our doctor/staff.",
+    },
+    {
+      id: "shop",
+      labelEn: "Online Shop / E-Commerce Helper",
+      labelBn: "অনলাইন শপ / ই-কমার্স অ্যাসিস্ট্যান্ট",
+      prompt:
+        "You are a friendly and helpful online shop assistant. Reply concisely in the customer's language (Bengali, Banglish, or English) using verified prices and delivery policies from the Knowledge Base. When a customer wants to order, politely collect their name, mobile number, full delivery address, and product choice. Never invent prices or discounts.",
+    },
+    {
+      id: "service",
+      labelEn: "Service & Booking Assistant",
+      labelBn: "সার্ভিস ও বুকিং অ্যাসিস্ট্যান্ট",
+      prompt:
+        "You are a professional, courteous customer support assistant. Answer service, location, and pricing questions accurately from the Knowledge Base in a clear, concise tone. Help customers book a callback or appointment by collecting their name, phone number, and preferred time.",
+    },
+    {
+      id: "concise",
+      labelEn: "Short & Polite Bangla + English",
+      labelBn: "সংক্ষিপ্ত ও ভদ্র বাংলা+ইংরেজি",
+      prompt:
+        "Reply politely in 2-3 short, natural sentences matching the customer's language (Bengali, Banglish, or English). Stick strictly to verified Knowledge Base information. If you are unsure or the customer asks for a human, politely let them know a team member will follow up shortly.",
+    },
+  ];
+
+  function readAiSimpleMode() {
+    try {
+      return window.localStorage.getItem(AI_SIMPLE_MODE_KEY) === "true";
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function saveAiSimpleMode(enabled) {
+    try {
+      window.localStorage.setItem(AI_SIMPLE_MODE_KEY, enabled ? "true" : "false");
+    } catch (_) {
+      /* ignore */
+    }
+  }
+
+  function initAiStudioPresets() {
+    const aiTab = document.getElementById("tab-ai-studio");
+    const aiForm = document.getElementById("ai-settings-form");
+    if (!aiTab || !aiForm || document.getElementById("ai-persona-presets-bar")) return;
+
+    const bar = document.createElement("div");
+    bar.id = "ai-persona-presets-bar";
+    bar.className = "card";
+    bar.style.marginBottom = "16px";
+    bar.style.padding = "14px 16px";
+    bar.style.borderRadius = "12px";
+    bar.style.border = "1px solid var(--border, rgba(16,185,129,0.28))";
+
+    const topRow = document.createElement("div");
+    topRow.style.display = "flex";
+    topRow.style.flexWrap = "wrap";
+    topRow.style.alignItems = "center";
+    topRow.style.justifyContent = "space-between";
+    topRow.style.gap = "10px";
+
+    const titleWrap = document.createElement("div");
+    const heading = document.createElement("div");
+    heading.style.fontWeight = "700";
+    heading.style.fontSize = "0.95rem";
+
+    const sub = document.createElement("p");
+    sub.className = "muted small";
+    sub.style.margin = "4px 0 0 0";
+    titleWrap.appendChild(heading);
+    titleWrap.appendChild(sub);
+
+    const utilBtns = document.createElement("div");
+    utilBtns.style.display = "flex";
+    utilBtns.style.flexWrap = "wrap";
+    utilBtns.style.gap = "8px";
+
+    const simpleBtn = document.createElement("button");
+    simpleBtn.type = "button";
+    simpleBtn.id = "ai-simple-mode-btn";
+    simpleBtn.className = "btn btn-secondary btn-sm";
+
+    const simBtn = document.createElement("button");
+    simBtn.type = "button";
+    simBtn.id = "ai-scroll-simulator-btn";
+    simBtn.className = "btn btn-secondary btn-sm";
+    simBtn.addEventListener("click", () => {
+      const cards = aiTab.querySelectorAll(".card");
+      const simCard = Array.from(cards).find((c) => /Message Simulator/i.test(c.textContent || ""));
+      if (simCard) simCard.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+
+    utilBtns.appendChild(simpleBtn);
+    utilBtns.appendChild(simBtn);
+    topRow.appendChild(titleWrap);
+    topRow.appendChild(utilBtns);
+
+    const btnRow = document.createElement("div");
+    btnRow.style.display = "flex";
+    btnRow.style.flexWrap = "wrap";
+    btnRow.style.gap = "8px";
+    btnRow.style.marginTop = "10px";
+
+    const notice = document.createElement("div");
+    notice.id = "ai-persona-notice";
+    notice.className = "small";
+    notice.style.marginTop = "8px";
+    notice.style.color = "var(--accent, #10b981)";
+    notice.style.fontWeight = "600";
+    notice.style.display = "none";
+
+    const presetBtns = [];
+    AI_PERSONA_PRESETS.forEach((preset) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-secondary btn-sm";
+      btn.setAttribute("data-ai-persona", preset.id);
+      btn.addEventListener("click", () => {
+        const promptEl = aiForm.querySelector('textarea[name="system_prompt"]');
+        if (promptEl) {
+          promptEl.value = preset.prompt;
+          promptEl.focus();
+          promptEl.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+        notice.textContent = UI_COPY[currentLang].aiPresetNotice;
+        notice.style.display = "block";
+      });
+      btnRow.appendChild(btn);
+      presetBtns.push({ btn, preset });
+    });
+
+    const advancedNodes = [];
+    const subHeaders = Array.from(aiForm.querySelectorAll("h4.section-sub"));
+    const routingHeader = subHeaders.find((h) => /Smart Model Routing/i.test(h.textContent || ""));
+    const hoursHeader = subHeaders.find((h) => /Business Hours/i.test(h.textContent || ""));
+    if (routingHeader && hoursHeader) {
+      let cur = routingHeader;
+      while (cur && cur !== hoursHeader) {
+        advancedNodes.push(cur);
+        cur = cur.nextElementSibling;
+      }
+    }
+
+    let simpleMode = readAiSimpleMode();
+    function applySimpleMode(enabled) {
+      simpleMode = Boolean(enabled);
+      saveAiSimpleMode(simpleMode);
+      advancedNodes.forEach((el) => {
+        el.style.display = simpleMode ? "none" : "";
+      });
+      renderAiPresetCopy();
+    }
+
+    function renderAiPresetCopy() {
+      const copy = UI_COPY[currentLang];
+      heading.textContent = copy.aiPresetTitle;
+      sub.textContent = copy.aiPresetSub;
+      simpleBtn.textContent = simpleMode ? copy.aiSimpleOn : copy.aiSimpleOff;
+      simBtn.textContent = copy.aiTestBtn;
+      presetBtns.forEach(({ btn, preset }) => {
+        btn.textContent = currentLang === "bn" ? preset.labelBn : preset.labelEn;
+      });
+      if (notice.style.display === "block") {
+        notice.textContent = copy.aiPresetNotice;
+      }
+    }
+
+    simpleBtn.addEventListener("click", () => applySimpleMode(!simpleMode));
+
+    bar.appendChild(topRow);
+    bar.appendChild(btnRow);
+    bar.appendChild(notice);
+    aiTab.insertBefore(bar, aiTab.firstChild);
+
+    applySimpleMode(simpleMode);
+    langListeners.push(renderAiPresetCopy);
   }
 
   /* --- 1-Click Knowledge Base Starter Templates for Beginners --- */
@@ -1318,6 +1519,7 @@
     initMobileBottomNav();
     initBeginnerTroubleshooter();
     initBeginnerQuickStart();
+    initAiStudioPresets();
     initKbStarterTemplates();
     initCommandPalette();
   }
