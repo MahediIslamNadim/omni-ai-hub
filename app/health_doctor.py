@@ -16,7 +16,7 @@ import httpx
 
 from app import __version__
 from app.config import BASE_DIR, COOKIE_SECURE, SECRET_FILE
-from app import auth_audit, backup_manager, db_maintenance, delivery_dlq_audit, handoff, kb_auditor, lead_sla_audit, llm_telemetry, log_shield, model_registry, prompt_shield, quota_guard, reply_cache, reply_guardrail, security, vps_hardening, webhook_telemetry
+from app import auth_audit, backup_manager, db_maintenance, delivery_dlq_audit, handoff, handoff_backlog_audit, kb_auditor, lead_sla_audit, llm_telemetry, log_shield, model_registry, prompt_shield, quota_guard, reply_cache, reply_guardrail, security, vps_hardening, webhook_telemetry
 from app.database import Database, utc_now
 
 
@@ -995,6 +995,31 @@ def run_production_doctor(
                 "warn",
                 f"Unable to audit Lead/Order pipeline SLA ({type(exc).__name__}).",
                 "Run 'venv/bin/python scripts/vps_lead_audit.py' to inspect captured leads.",
+            )
+        )
+
+    try:
+        ho_backlog = handoff_backlog_audit.audit_handoff_backlog(db)
+        ho_fix_hint = ho_backlog["recommendations"][0] if ho_backlog["recommendations"] else ""
+        checks.append(
+            _check(
+                "handoff_backlog_health",
+                "operations",
+                "Human-Handoff & AI-Paused Backlog",
+                ho_backlog["status"],
+                ho_backlog["summary"],
+                ho_fix_hint,
+            )
+        )
+    except Exception as exc:
+        checks.append(
+            _check(
+                "handoff_backlog_health",
+                "operations",
+                "Human-Handoff & AI-Paused Backlog",
+                "warn",
+                f"Unable to audit AI-paused handoff backlog ({type(exc).__name__}).",
+                "Run 'venv/bin/python scripts/vps_handoff_audit.py' on the VPS.",
             )
         )
 
