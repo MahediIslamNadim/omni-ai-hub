@@ -1,7 +1,7 @@
 /* ==========================================================================
-   OmniAI Hub v2.26.25 — Theme Engine, Brand Logo, Bilingual Beginner Guide
+   OmniAI Hub v2.26.26 — Theme Engine, Brand Logo, Bilingual Beginner Guide
    (EN / বাংলা), 1-Click Setup Troubleshooter, KB Starter Templates,
-   AI Studio Persona Presets + Simple View & Command Palette (Ctrl+K)
+   AI Studio Persona Presets, Channel Setup Chooser & Command Palette (Ctrl+K)
    Zero External Dependencies, Strict CSP 'self' Compatible
    ========================================================================== */
 (function () {
@@ -86,6 +86,11 @@
       aiSimpleOn: "Show Advanced Routing",
       aiSimpleOff: "Switch to Simple View",
       aiTestBtn: "Test Reply Simulator",
+      chGuideTitle: "Choose How You Want to Connect (Beginner Guide)",
+      chGuideSub:
+        "Not sure where to start? Pick a channel below to jump straight to its settings with simple 3-step instructions.",
+      chCopyWebhook: "Copy Webhook URL",
+      chCopied: "Webhook URL copied!",
       tsTitle: "1-Click Setup Troubleshooter & Help",
       tsSub:
         "Automatically checks your AI, Knowledge Base, Channels & Inbox — and shows 1-click fixes in plain language.",
@@ -150,6 +155,11 @@
       aiSimpleOn: "অ্যাডভান্সড রাউটিং দেখুন",
       aiSimpleOff: "সহজ ভিউ (Simple Mode)",
       aiTestBtn: "রিপ্লাই টেস্ট করুন",
+      chGuideTitle: "সহজে চ্যানেল কানেক্ট করুন (বিগিনার গাইড)",
+      chGuideSub:
+        "কোথা থেকে শুরু করবেন বুঝতে পারছেন না? নিচের যেকোনো চ্যানেলে ক্লিক করলে সহজ ৩-ধাপের গাইড ও সরাসরি সেটিংস খুলে যাবে।",
+      chCopyWebhook: "Webhook URL কপি করুন",
+      chCopied: "Webhook URL কপি হয়েছে!",
       tsTitle: "১-ক্লিক সেটআপ ট্রাবলশুটার ও হেল্প",
       tsSub:
         "আপনার AI, Knowledge Base, Channels ও Inbox অটো চেক করে সহজ ভাষায় সমাধান দেখায়।",
@@ -350,6 +360,210 @@
 
   function toggleGuideLanguage() {
     setGuideLanguage(currentLang === "bn" ? "en" : "bn");
+  }
+
+  /* --- Beginner-Friendly Channel Setup Chooser (#tab-channels) --- */
+  const CHANNEL_GUIDES = [
+    {
+      id: "wa-qr",
+      badgeEn: "Easiest",
+      badgeBn: "সবচেয়ে সহজ",
+      titleEn: "WhatsApp via Phone QR",
+      titleBn: "WhatsApp QR স্ক্যান",
+      descEn: "Scan a QR code with your WhatsApp app just like WhatsApp Web — no Meta API needed.",
+      descBn: "WhatsApp Web-এর মতো ফোন দিয়ে QR কোড স্ক্যান করেই চালু করুন — কোনো Meta API লাগবে না।",
+      ctaEn: "Go to QR Scanner",
+      ctaBn: "QR স্ক্যানারে যান",
+      tipEn:
+        "3 Steps: (1) Click Refresh QR below -> (2) Open WhatsApp on your phone -> Linked Devices -> Link a Device -> (3) Scan the QR code.",
+      tipBn:
+        "৩ ধাপ: (১) নিচে Refresh QR বাটনে ক্লিক করুন -> (২) ফোনে WhatsApp খুলে Linked Devices-এ যান -> (৩) QR কোড স্ক্যান করুন।",
+      targetSelector: "#wa-qr-box",
+    },
+    {
+      id: "messenger",
+      badgeEn: "Facebook Page",
+      badgeBn: "ফেসবুক পেজ",
+      titleEn: "Facebook Page Messenger",
+      titleBn: "Facebook পেজ মেসেঞ্জার",
+      descEn: "Connect your Facebook Page so AI replies to Messenger chats and post comments.",
+      descBn: "আপনার ফেসবুক পেজ যুক্ত করুন যেন AI মেসেঞ্জার চ্যাট ও পোস্ট কমেন্টে অটো রিপ্লাই দেয়।",
+      ctaEn: "Go to Messenger Setup",
+      ctaBn: "মেসেঞ্জার সেটআপে যান",
+      tipEn:
+        "3 Steps: (1) Copy the Webhook URL above into Meta Developer App -> (2) Paste your Page Access Token below -> (3) Click Save Channel Credentials.",
+      tipBn:
+        "৩ ধাপ: (১) উপরের Webhook URL কপি করে Meta Developer App-এ দিন -> (২) নিচে Page Access Token পেস্ট করুন -> (৩) Save বাটনে ক্লিক করুন।",
+      headingPattern: /Facebook Page Messenger/i,
+    },
+    {
+      id: "telegram",
+      badgeEn: "Alerts",
+      badgeBn: "অ্যালার্ট",
+      titleEn: "Telegram Instant Alerts",
+      titleBn: "Telegram ইনস্ট্যান্ট অ্যালার্ট",
+      descEn: "Get instant mobile alerts whenever a customer books an appointment or needs a human.",
+      descBn: "কাস্টমার সিরিয়াল/অর্ডার দিলে বা মানুষের সাহায্য চাইলে সাথে সাথে ফোনে Telegram অ্যালার্ট পান।",
+      ctaEn: "Go to Telegram Setup",
+      ctaBn: "Telegram সেটআপে যান",
+      tipEn:
+        "3 Steps: (1) Create a bot via @BotFather in Telegram -> (2) Paste Bot Token & your Chat ID below -> (3) Click Save.",
+      tipBn:
+        "৩ ধাপ: (১) Telegram-এ @BotFather থেকে বট বানান -> (২) নিচে Bot Token ও Chat ID পেস্ট করুন -> (৩) Save বাটনে ক্লিক করুন।",
+      headingPattern: /Telegram Bot Instant Alerts/i,
+    },
+  ];
+
+  function initChannelsBeginnerGuide() {
+    const chTab = document.getElementById("tab-channels");
+    const metaForm = document.getElementById("meta-settings-form");
+    if (!chTab || !metaForm || document.getElementById("channels-beginner-guide-bar")) return;
+
+    const bar = document.createElement("div");
+    bar.id = "channels-beginner-guide-bar";
+    bar.className = "card";
+    bar.style.marginBottom = "16px";
+    bar.style.padding = "16px 18px";
+    bar.style.borderRadius = "14px";
+    bar.style.border = "1px solid var(--border, rgba(16,185,129,0.28))";
+
+    const topRow = document.createElement("div");
+    topRow.style.display = "flex";
+    topRow.style.flexWrap = "wrap";
+    topRow.style.alignItems = "center";
+    topRow.style.justifyContent = "space-between";
+    topRow.style.gap = "10px";
+
+    const titleWrap = document.createElement("div");
+    const heading = document.createElement("div");
+    heading.style.fontWeight = "700";
+    heading.style.fontSize = "1rem";
+
+    const sub = document.createElement("p");
+    sub.className = "muted small";
+    sub.style.margin = "4px 0 0 0";
+    titleWrap.appendChild(heading);
+    titleWrap.appendChild(sub);
+
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.id = "channels-quick-copy-webhook";
+    copyBtn.className = "btn btn-secondary btn-sm";
+    copyBtn.addEventListener("click", () => {
+      const origCopy = document.getElementById("copy-webhook-btn");
+      if (origCopy) origCopy.click();
+      tipBox.textContent = UI_COPY[currentLang].chCopied;
+      tipBox.style.display = "block";
+    });
+
+    topRow.appendChild(titleWrap);
+    topRow.appendChild(copyBtn);
+
+    const grid = document.createElement("div");
+    grid.style.display = "grid";
+    grid.style.gridTemplateColumns = "repeat(auto-fit, minmax(210px, 1fr))";
+    grid.style.gap = "12px";
+    grid.style.marginTop = "12px";
+
+    const tipBox = document.createElement("div");
+    tipBox.id = "channels-step-tip";
+    tipBox.className = "small";
+    tipBox.style.marginTop = "12px";
+    tipBox.style.padding = "10px 12px";
+    tipBox.style.borderRadius = "10px";
+    tipBox.style.background = "rgba(16, 185, 129, 0.12)";
+    tipBox.style.color = "var(--text, inherit)";
+    tipBox.style.fontWeight = "600";
+    tipBox.style.display = "none";
+
+    let activeGuide = null;
+    const cardNodes = [];
+
+    CHANNEL_GUIDES.forEach((guide) => {
+      const box = document.createElement("div");
+      box.setAttribute("data-channel-guide", guide.id);
+      box.style.display = "flex";
+      box.style.flexDirection = "column";
+      box.style.justifyContent = "space-between";
+      box.style.gap = "10px";
+      box.style.padding = "14px";
+      box.style.borderRadius = "12px";
+      box.style.border = "1px solid var(--border, rgba(148,163,184,0.28))";
+      box.style.background = "var(--surface-2, rgba(148,163,184,0.06))";
+
+      const top = document.createElement("div");
+      const pill = document.createElement("span");
+      pill.style.display = "inline-block";
+      pill.style.fontSize = "0.7rem";
+      pill.style.fontWeight = "700";
+      pill.style.padding = "2px 8px";
+      pill.style.borderRadius = "999px";
+      pill.style.marginBottom = "8px";
+      pill.style.background = "rgba(16, 185, 129, 0.16)";
+      pill.style.color = "var(--accent, #10b981)";
+
+      const h4 = document.createElement("div");
+      h4.style.fontWeight = "700";
+      h4.style.fontSize = "0.94rem";
+      h4.style.marginBottom = "4px";
+
+      const p = document.createElement("div");
+      p.className = "muted small";
+      p.style.lineHeight = "1.45";
+
+      top.appendChild(pill);
+      top.appendChild(h4);
+      top.appendChild(p);
+
+      const goBtn = document.createElement("button");
+      goBtn.type = "button";
+      goBtn.className = "btn btn-secondary btn-sm";
+      goBtn.style.alignSelf = "flex-start";
+      goBtn.addEventListener("click", () => {
+        activeGuide = guide;
+        tipBox.textContent = currentLang === "bn" ? guide.tipBn : guide.tipEn;
+        tipBox.style.display = "block";
+        let targetEl = null;
+        if (guide.targetSelector) {
+          targetEl = chTab.querySelector(guide.targetSelector);
+        } else if (guide.headingPattern) {
+          const headers = Array.from(metaForm.querySelectorAll("h4.section-sub"));
+          targetEl = headers.find((h) => guide.headingPattern.test(h.textContent || "")) || null;
+        }
+        if (targetEl) {
+          targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+      });
+
+      box.appendChild(top);
+      box.appendChild(goBtn);
+      grid.appendChild(box);
+      cardNodes.push({ pill, h4, p, goBtn, guide });
+    });
+
+    function renderChannelsGuideCopy() {
+      const copy = UI_COPY[currentLang];
+      heading.textContent = copy.chGuideTitle;
+      sub.textContent = copy.chGuideSub;
+      copyBtn.textContent = copy.chCopyWebhook;
+      cardNodes.forEach(({ pill, h4, p, goBtn, guide }) => {
+        pill.textContent = currentLang === "bn" ? guide.badgeBn : guide.badgeEn;
+        h4.textContent = currentLang === "bn" ? guide.titleBn : guide.titleEn;
+        p.textContent = currentLang === "bn" ? guide.descBn : guide.descEn;
+        goBtn.textContent = currentLang === "bn" ? guide.ctaBn : guide.ctaEn;
+      });
+      if (activeGuide && tipBox.style.display === "block") {
+        tipBox.textContent = currentLang === "bn" ? activeGuide.tipBn : activeGuide.tipEn;
+      }
+    }
+
+    bar.appendChild(topRow);
+    bar.appendChild(grid);
+    bar.appendChild(tipBox);
+    chTab.insertBefore(bar, chTab.firstChild);
+
+    renderChannelsGuideCopy();
+    langListeners.push(renderChannelsGuideCopy);
   }
 
   /* --- 1-Click AI Studio Persona Presets & Simple View Toggle --- */
@@ -1521,6 +1735,7 @@
     initBeginnerQuickStart();
     initAiStudioPresets();
     initKbStarterTemplates();
+    initChannelsBeginnerGuide();
     initCommandPalette();
   }
 
