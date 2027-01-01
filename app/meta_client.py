@@ -163,8 +163,27 @@ async def send_whatsapp_text(
     http_client: httpx.AsyncClient | None = None,
     max_retries: int = DEFAULT_MAX_RETRIES,
     base_delay: float = DEFAULT_RETRY_BASE_DELAY,
+    provider: str = "cloud_api",
+    qr_bridge_url: str = "",
+    qr_bridge_secret: str = "",
 ) -> list[str]:
-    """Send text message(s) via Meta WhatsApp Cloud API with transient retry resilience."""
+    """Send text message(s) via Meta WhatsApp Cloud API or local Baileys QR Bridge."""
+    if (provider or "").strip().lower() == "qr_bridge":
+        from app import whatsapp_qr_bridge
+
+        sent_ids: list[str] = []
+        for chunk in _chunk_text(text, 4000):
+            ok, detail = await whatsapp_qr_bridge.send_via_qr_bridge(
+                bridge_url=qr_bridge_url,
+                bridge_secret=qr_bridge_secret,
+                recipient_id=recipient_phone,
+                text=chunk,
+            )
+            if not ok:
+                raise RuntimeError(f"WhatsApp QR Bridge send failed: {detail}")
+            sent_ids.append(detail)
+        return sent_ids
+
     if not phone_number_id or not access_token:
         raise ValueError("WhatsApp Phone Number ID or Access Token is not configured.")
 
