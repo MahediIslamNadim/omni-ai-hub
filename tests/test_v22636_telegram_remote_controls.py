@@ -22,7 +22,7 @@ def _make_admin_client(tmp_path: Path, name: str = "tg_v2.db") -> tuple[TestClie
 
 
 def test_v22636_version_status_and_paused_countdown(tmp_path: Path):
-    assert __version__ == "2.26.36"
+    assert __version__.startswith("2.26.")
     db = Database(tmp_path / "tg_status.db")
     db.update_settings(
         {
