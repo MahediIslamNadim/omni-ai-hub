@@ -36,7 +36,7 @@ from typing import Any
 
 import httpx
 
-from app import daily_digest, database as _db_mod, knowledge_gaps, telegram_client
+from app import daily_digest, database as _db_mod, knowledge_gaps, processor, telegram_client
 
 _db_mod.DEFAULT_SETTINGS.setdefault("telegram_commands_enabled", "true")
 
@@ -148,18 +148,43 @@ def _parse_command(text: str) -> tuple[str, list[str]]:
     return cmd, parts[1:]
 
 
+def get_command_catalog() -> list[dict[str, str]]:
+    """Structured catalog of all supported Telegram Admin commands (EN + BN)."""
+    return [
+        {"cmd": "/status", "en": "Live AI, guardrails, paused chats & today's traffic", "bn": "লাইভ সিস্টেম, গার্ডরেইল ও আজকের রিপোর্ট"},
+        {"cmd": "/paused", "en": "List AI-paused chats with Auto-Resume countdown", "bn": "AI পজ থাকা কাস্টমার ও Auto-Resume কাউন্টডাউন"},
+        {"cmd": "/resume <id>", "en": "Resume AI auto-reply for one contact", "bn": "নির্দিষ্ট কাস্টমারের AI চালু করুন"},
+        {"cmd": "/resume_all [whatsapp|messenger]", "en": "Bulk-resume all paused AI chats", "bn": "এক কমান্ডে সব পজড AI চালু করুন"},
+        {"cmd": "/pause <id>", "en": "Pause AI auto-reply for one contact", "bn": "নির্দিষ্ট কাস্টমারের AI পজ করুন"},
+        {"cmd": "/auto_resume <min|on|off>", "en": "Configure Human Takeover Auto-Resume timer", "bn": "Auto-Resume মিনিট (যেমন ৩০) বা ON/OFF সেট করুন"},
+        {"cmd": "/lang <bn|en|auto>", "en": "Lock AI reply language (Bengali/English/Auto)", "bn": "AI রিপ্লাইয়ের ভাষা (bn/en/auto) সেট করুন"},
+        {"cmd": "/price_call <on|off|phone>", "en": "Toggle Price Direct-Call Redirect or update phone", "bn": "দাম জানতে কল রিডাইরেক্ট চালু/বন্ধ বা নম্বর বদলান"},
+        {"cmd": "/leads", "en": "Show recent 10 captured leads & bookings", "bn": "সাম্প্রতিক ১০টি লিড ও অ্যাপয়েন্টমেন্ট"},
+        {"cmd": "/gaps", "en": "List open unanswered Knowledge Gaps", "bn": "উত্তরহীন ওপেন Knowledge Gaps তালিকা"},
+        {"cmd": "/teach <id> <answer>", "en": "Resolve a Knowledge Gap and save to KB", "bn": "গ্যাপের উত্তর সরাসরি Knowledge Base-এ যোগ করুন"},
+        {"cmd": "/dismiss <id>", "en": "Dismiss an irrelevant Knowledge Gap", "bn": "অপ্রয়োজনীয় Knowledge Gap বাদ দিন"},
+        {"cmd": "/kb <title> | <answer>", "en": "Add a verified FAQ directly to Knowledge Base", "bn": "নতুন FAQ সরাসরি Knowledge Base-এ যোগ করুন"},
+        {"cmd": "/ai_on / /ai_off", "en": "Global AI auto-reply master switch", "bn": "গ্লোবাল AI চালু বা বন্ধ করুন"},
+        {"cmd": "/digest", "en": "Send today's Executive Digest immediately", "bn": "আজকের ডেইলি ডাইজেস্ট এখনই পাঠান"},
+    ]
+
+
 def _format_help(business_name: str) -> str:
     return (
         f"🤖 [{business_name or 'OmniAI Hub'} — Telegram Admin Commands]\n"
-        "/status — লাইভ সিস্টেম ও আজকের রিপোর্ট\n"
-        "/paused — AI পজ থাকা কাস্টমারদের তালিকা (ID সহ)\n"
+        "/status — লাইভ সিস্টেম, গার্ডরেইল ও আজকের রিপোর্ট\n"
+        "/paused — AI পজ থাকা কাস্টমার (Auto-Resume কাউন্টডাউন সহ)\n"
+        "/resume <id> — নির্দিষ্ট কাস্টমারের AI পুনরায় চালু করুন\n"
+        "/resume_all [whatsapp|messenger] — সব পজড কাস্টমারের AI একসাথে চালু করুন\n"
+        "/pause <id> — নির্দিষ্ট কাস্টমারের AI পজ করুন\n"
+        "/auto_resume <মিনিট|on|off> — Auto-Resume টাইমার সেট করুন (যেমন: /auto_resume 30)\n"
+        "/lang <bn|en|auto> — AI রিপ্লাইয়ের ভাষা লক করুন (bn/en/auto)\n"
+        "/price_call <on|off|ফোন> — দাম জানতে সরাসরি কল রিডাইরেক্ট নিয়ন্ত্রণ করুন\n"
         "/leads — সাম্প্রতিক ১০টি লিড ও অ্যাপয়েন্টমেন্ট\n"
         "/gaps — উত্তরহীন ওপেন Knowledge Gaps তালিকা\n"
         "/teach <id> <উত্তর> — গ্যাপের উত্তর সরাসরি Knowledge Base-এ যোগ করুন\n"
         "/dismiss <id> — অপ্রয়োজনীয় Knowledge Gap বাদ দিন\n"
         "/kb <শিরোনাম> | <উত্তর> — নতুন FAQ সরাসরি Knowledge Base-এ যোগ করুন\n"
-        "/resume <id> — নির্দিষ্ট কাস্টমারের AI পুনরায় চালু করুন\n"
-        "/pause <id> — নির্দিষ্ট কাস্টমারের AI পজ করুন\n"
         "/ai_on — গ্লোবাল AI চালু করুন\n"
         "/ai_off — গ্লোবাল AI বন্ধ করুন\n"
         "/digest — আজকের ডেইলি ডাইজেস্ট এখনই পাঠান"
@@ -207,9 +232,23 @@ def _format_status(db: Any, settings: dict[str, Any]) -> str:
                 (f"{today_prefix}%",),
             ).fetchone()[0]
         )
+    ar_on = str(settings.get("auto_resume_enabled", "true")).strip().lower() != "false"
+    try:
+        ar_mins = max(1, int(str(settings.get("auto_resume_minutes", "30")).strip() or "30"))
+    except ValueError:
+        ar_mins = 30
+    ar_label = f"✅ {ar_mins}m" if ar_on else "⛔ OFF"
+    lang_code = str(settings.get("reply_language", "bn")).strip().lower() or "bn"
+    lang_map = {"bn": "বাংলা (bn)", "en": "English (en)", "auto": "Auto"}
+    lang_label = lang_map.get(lang_code, lang_code)
+    pr_on = str(settings.get("price_call_redirect_enabled", "true")).strip().lower() != "false"
+    pr_phone = (settings.get("price_call_redirect_phone") or "").strip()
+    pr_label = f"✅ {pr_phone or 'ON'}" if pr_on else "⛔ OFF"
+    welcome_on = str(settings.get("welcome_message_enabled", "false")).strip().lower() == "true"
     return (
         f"📊 [LIVE STATUS] {settings.get('business_name') or 'OmniAI Hub'}\n"
-        f"Global AI: {'✅ ON' if ai_on else '⛔ OFF'}\n"
+        f"Global AI: {'✅ ON' if ai_on else '⛔ OFF'} | Auto-Resume: {ar_label}\n"
+        f"Language: {lang_label} | Price Call: {pr_label} | Welcome SMS: {'✅ ON' if welcome_on else '⛔ OFF'}\n"
         f"AI Paused Chats: {paused_cnt} | ওপেন Knowledge Gaps: {open_gaps_cnt}\n"
         f"আজকের ইনবাউন্ড: {inbound_today} | AI রিপ্লাই: {ai_today} | অ্যাডমিন: {human_today}\n"
         f"আজকের নতুন লিড/বুকিং: {leads_today}\n"
@@ -217,11 +256,12 @@ def _format_status(db: Any, settings: dict[str, Any]) -> str:
     )
 
 
-def _format_paused(db: Any) -> str:
+def _format_paused(db: Any, settings: dict[str, Any] | None = None) -> str:
+    cfg = settings if settings is not None else db.get_all_settings(masked=False)
     with db.connect() as conn:
         rows = conn.execute(
             """
-            SELECT id, platform, external_id, display_name
+            SELECT id, platform, external_id, display_name, ai_paused, last_message_at
             FROM contacts
             WHERE ai_paused = 1
             ORDER BY id DESC
@@ -232,9 +272,17 @@ def _format_paused(db: Any) -> str:
         return "✅ এই মুহূর্তে কোনো কাস্টমারের AI পজ করা নেই।"
     lines = [f"⏸️ AI পজ থাকা কাস্টমার ({len(rows)} জন):"]
     for r in rows:
-        name = r["display_name"] or r["external_id"] or f"Contact #{r['id']}"
-        lines.append(f"• #{r['id']} — {name} ({str(r['platform']).upper()})")
-    lines.append("\nচালু করতে লিখুন: /resume <id>")
+        row_dict = dict(r)
+        name = row_dict.get("display_name") or row_dict.get("external_id") or f"Contact #{row_dict['id']}"
+        ar = processor.compute_auto_resume_status(row_dict, cfg)
+        if ar.get("enabled") and ar.get("ready_to_resume"):
+            ar_tag = "Auto Ready"
+        elif ar.get("enabled") and ar.get("remaining_minutes") is not None:
+            ar_tag = f"Auto {ar['remaining_minutes']}m"
+        else:
+            ar_tag = "Manual"
+        lines.append(f"• #{row_dict['id']} — {name} ({str(row_dict['platform']).upper()}) [{ar_tag}]")
+    lines.append("\nচালু করতে: /resume <id> | সব চালু করতে: /resume_all")
     return "\n".join(lines)
 
 
@@ -285,7 +333,7 @@ async def handle_admin_command(
         return "status", _format_status(db, cfg)
 
     if cmd == "/paused":
-        return "paused", _format_paused(db)
+        return "paused", _format_paused(db, cfg)
 
     if cmd == "/leads":
         return "leads", _format_leads(db)
@@ -399,6 +447,96 @@ async def handle_admin_command(
         if pause_flag:
             return "pause", f"⏸️ Contact #{cid} ({name})-এর জন্য AI পজ করা হয়েছে।"
         return "resume", f"▶️ Contact #{cid} ({name})-এর জন্য AI পুনরায় চালু করা হয়েছে।"
+
+    if cmd == "/resume_all":
+        plat = args[0].strip().lower() if args else ""
+        if plat and plat not in ("whatsapp", "messenger"):
+            return (
+                "resume_all_invalid",
+                "⚠️ সঠিক ফরম্যাট: /resume_all অথবা /resume_all whatsapp অথবা /resume_all messenger",
+            )
+        resumed = db.resume_all_paused_contacts(platform=plat or None)
+        scope_label = plat.upper() if plat else "সব প্ল্যাটফর্ম"
+        db.add_webhook_log(
+            plat or "system",
+            "telegram_cmd_resume_all",
+            200,
+            f"Admin bulk-resumed {resumed} paused contact(s) ({plat or 'all'}) via Telegram",
+        )
+        if resumed == 0:
+            return "resume_all", f"✅ {scope_label}-এ কোনো পজড কাস্টমার পাওয়া যায়নি।"
+        return "resume_all", f"▶️ {scope_label}-এ মোট {resumed} জন পজড কাস্টমারের AI পুনরায় চালু করা হয়েছে।"
+
+    if cmd == "/auto_resume":
+        if not args:
+            ar_on = str(cfg.get("auto_resume_enabled", "true")).strip().lower() != "false"
+            ar_mins = str(cfg.get("auto_resume_minutes", "30")).strip() or "30"
+            return (
+                "auto_resume_status",
+                f"⏱️ বর্তমান Auto-Resume: {'✅ ON (' + ar_mins + ' মিনিট)' if ar_on else '⛔ OFF'}\n"
+                "পরিবর্তন করতে লিখুন: /auto_resume 30 অথবা /auto_resume off",
+            )
+        val = args[0].strip().lower()
+        if val in ("off", "false", "0", "disable"):
+            db.update_settings({"auto_resume_enabled": "false"})
+            db.add_webhook_log("system", "telegram_cmd_auto_resume", 200, "Admin disabled auto_resume via Telegram")
+            return "auto_resume_off", "⛔ Auto-Resume AI বন্ধ (OFF) করা হয়েছে। এখন থেকে ম্যানুয়ালি /resume করতে হবে।"
+        if val in ("on", "true", "enable"):
+            ar_mins = str(cfg.get("auto_resume_minutes", "30")).strip() or "30"
+            db.update_settings({"auto_resume_enabled": "true"})
+            db.add_webhook_log("system", "telegram_cmd_auto_resume", 200, f"Admin enabled auto_resume ({ar_mins}m) via Telegram")
+            return "auto_resume_on", f"✅ Auto-Resume AI চালু করা হয়েছে ({ar_mins} মিনিট পর অটো-অন)।"
+        if val.isdigit():
+            mins = int(val)
+            if mins < 5 or mins > 1440:
+                return "auto_resume_invalid", "⚠️ মিনিট অবশ্যই ৫ থেকে ১৪৪০-এর মধ্যে হতে হবে (যেমন: /auto_resume 30)।"
+            db.update_settings({"auto_resume_enabled": "true", "auto_resume_minutes": str(mins)})
+            db.add_webhook_log("system", "telegram_cmd_auto_resume", 200, f"Admin set auto_resume={mins}m via Telegram")
+            return "auto_resume_set", f"✅ Auto-Resume AI চালু ও সময় {mins} মিনিট সেট করা হয়েছে।"
+        return "auto_resume_invalid", "⚠️ সঠিক ফরম্যাট: /auto_resume <৫-১৪৪০> অথবা /auto_resume on | off"
+
+    if cmd == "/lang":
+        valid_langs = {"bn": "বাংলা (bn)", "en": "English (en)", "auto": "Auto (কাস্টমারের ভাষা অনুযায়ী)"}
+        if not args:
+            cur = str(cfg.get("reply_language", "bn")).strip().lower() or "bn"
+            return (
+                "lang_status",
+                f"🌐 বর্তমান AI ভাষা: {valid_langs.get(cur, cur)}\n"
+                "পরিবর্তন করতে লিখুন: /lang bn | /lang en | /lang auto",
+            )
+        choice = args[0].strip().lower()
+        if choice not in valid_langs:
+            return "lang_invalid", "⚠️ সঠিক ফরম্যাট: /lang bn | /lang en | /lang auto"
+        db.update_settings({"reply_language": choice})
+        db.add_webhook_log("system", "telegram_cmd_lang", 200, f"Admin set reply_language={choice} via Telegram")
+        return "lang_set", f"🌐 AI রিপ্লাইয়ের ভাষা পরিবর্তন করে {valid_langs[choice]} সেট করা হয়েছে।"
+
+    if cmd == "/price_call":
+        if not args:
+            pr_on = str(cfg.get("price_call_redirect_enabled", "true")).strip().lower() != "false"
+            pr_phone = (cfg.get("price_call_redirect_phone") or "").strip() or "সেট করা নেই"
+            return (
+                "price_call_status",
+                f"📞 বর্তমান Price Direct-Call Redirect: {'✅ ON' if pr_on else '⛔ OFF'} ({pr_phone})\n"
+                "পরিবর্তন করতে: /price_call on | off | 01743-945926",
+            )
+        val = args[0].strip()
+        low = val.lower()
+        if low in ("off", "false", "0", "disable"):
+            db.update_settings({"price_call_redirect_enabled": "false"})
+            db.add_webhook_log("system", "telegram_cmd_price_call", 200, "Admin disabled price_call_redirect via Telegram")
+            return "price_call_off", "⛔ Price Direct-Call Redirect বন্ধ (OFF) করা হয়েছে।"
+        if low in ("on", "true", "enable"):
+            pr_phone = (cfg.get("price_call_redirect_phone") or "").strip() or "নির্ধারিত নম্বর"
+            db.update_settings({"price_call_redirect_enabled": "true"})
+            db.add_webhook_log("system", "telegram_cmd_price_call", 200, "Admin enabled price_call_redirect via Telegram")
+            return "price_call_on", f"✅ Price Direct-Call Redirect চালু করা হয়েছে ({pr_phone})।"
+        digits = re.sub(r"\D", "", val)
+        if len(digits) >= 6 and len(val) <= 32:
+            db.update_settings({"price_call_redirect_enabled": "true", "price_call_redirect_phone": val})
+            db.add_webhook_log("system", "telegram_cmd_price_call", 200, f"Admin set price_call_redirect_phone={val} via Telegram")
+            return "price_call_phone", f"📞 Price Direct-Call Redirect চালু ও কল নম্বর {val} সেট করা হয়েছে।"
+        return "price_call_invalid", "⚠️ সঠিক ফরম্যাট: /price_call on | off | <ফোন নম্বর> (যেমন: /price_call 01743-945926)"
 
     if cmd in ("/ai_on", "/ai_off"):
         new_val = "true" if cmd == "/ai_on" else "false"

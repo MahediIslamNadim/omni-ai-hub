@@ -242,7 +242,7 @@ def collect_automation_health(db: Any) -> dict[str, Any]:
                 "setting_key": ENGINE_SETTING_MAP["telegram_commands"],
                 "status": "healthy" if tg_active else "paused",
                 "metric_label": f"Offset #{last_uid}" if tg_active else "Not configured",
-                "detail": "/status, /gaps, /teach, /kb, /paused, /resume",
+                "detail": "/status, /paused, /resume_all, /auto_resume, /lang, /price_call, /teach, /kb",
             }
         )
 
