@@ -1,5 +1,5 @@
 /* ==========================================================================
-   OmniAI Hub v2.26.30 — Theme Engine, Brand Logo, Bilingual Beginner Guide
+   OmniAI Hub v2.26.31 — Theme Engine, Brand Logo, Bilingual Beginner Guide
    (EN / বাংলা), 1-Click Setup Troubleshooter, KB Starter Templates,
    AI Studio Persona Presets, Channel Setup Chooser, Inbox Starter Replies
    & Command Palette (Ctrl+K)
@@ -115,6 +115,12 @@
       welcomeOnOpt: "Enabled (Send exact welcome message on 1st SMS)",
       welcomeTextLabel: "Exact Welcome Message Text",
       welcomeSampleBtn: "Fill Sample Bengali Welcome",
+      autoResumeTitle: "Auto-Resume AI after Human Takeover",
+      autoResumeSub: "When you reply from mobile WhatsApp or pause AI, automatically turn AI back ON after the chat is idle for this many minutes.",
+      autoResumeStatusLabel: "Auto-Resume AI (On / Off)",
+      autoResumeOnOpt: "Enabled (Auto turn AI back ON)",
+      autoResumeOffOpt: "Disabled (Stay paused until manual Resume)",
+      autoResumeMinsLabel: "Auto-Resume Delay (Minutes, e.g. 30)",
       tsTitle: "1-Click Setup Troubleshooter & Help",
       tsSub:
         "Automatically checks your AI, Knowledge Base, Channels & Inbox — and shows 1-click fixes in plain language.",
@@ -206,6 +212,12 @@
       welcomeOnOpt: "চালু (নতুন কাস্টমারের প্রথম মেসেজে হুবহু পাঠাবে)",
       welcomeTextLabel: "বিস্তারিত স্বাগতম মেসেজ (হুবহু যা যাবে)",
       welcomeSampleBtn: "নমুনা বাংলা মেসেজ বসান",
+      autoResumeTitle: "হিউম্যান টেকওভারের পর AI অটো-অন (Auto-Resume)",
+      autoResumeSub: "আপনি মোবাইল WhatsApp থেকে রিপ্লাই দিলে বা AI পজ করলে, নিচের নির্দিষ্ট মিনিট পর চ্যাট নিরব থাকলে AI নিজেই আবার অটো চালু হয়ে যাবে।",
+      autoResumeStatusLabel: "AI অটো-অন (অন / অফ)",
+      autoResumeOnOpt: "চালু (নির্দিষ্ট মিনিট পর AI নিজেই চালু হবে)",
+      autoResumeOffOpt: "বন্ধ (ম্যানুয়ালি Resume না করা পর্যন্ত বন্ধ থাকবে)",
+      autoResumeMinsLabel: "কত মিনিট পর অটো চালু হবে (যেমন: 30)",
       tsTitle: "১-ক্লিক সেটআপ ট্রাবলশুটার ও হেল্প",
       tsSub:
         "আপনার AI, Knowledge Base, Channels ও Inbox অটো চেক করে সহজ ভাষায় সমাধান দেখায়।",
@@ -516,6 +528,102 @@
       }
       if (typeof s.welcome_message_text === "string" && !textarea.value) {
         textarea.value = s.welcome_message_text;
+      }
+    });
+  }
+
+
+  /* --- Auto-Resume AI after Human Takeover Controls (#ai-settings-form) --- */
+  function initAutoResumeSection() {
+    const aiForm = document.getElementById("ai-settings-form");
+    if (!aiForm || document.getElementById("auto-resume-section")) return;
+
+    const wrap = document.createElement("div");
+    wrap.id = "auto-resume-section";
+    wrap.style.margin = "14px 0";
+    wrap.style.padding = "14px 16px";
+    wrap.style.borderRadius = "12px";
+    wrap.style.border = "1px solid var(--border, rgba(16,185,129,0.28))";
+    wrap.style.background = "var(--surface-2, rgba(16,185,129,0.05))";
+
+    const h4 = document.createElement("div");
+    h4.style.fontWeight = "700";
+    h4.style.fontSize = "0.95rem";
+
+    const sub = document.createElement("p");
+    sub.className = "muted small";
+    sub.style.margin = "4px 0 10px 0";
+
+    const grid = document.createElement("div");
+    grid.className = "grid-2";
+
+    const statusLabel = document.createElement("label");
+    statusLabel.className = "field";
+    const statusSpan = document.createElement("span");
+    const statusSelect = document.createElement("select");
+    statusSelect.name = "auto_resume_enabled";
+    statusSelect.id = "auto-resume-enabled";
+    const optOn = document.createElement("option");
+    optOn.value = "true";
+    const optOff = document.createElement("option");
+    optOff.value = "false";
+    statusSelect.appendChild(optOn);
+    statusSelect.appendChild(optOff);
+    statusLabel.appendChild(statusSpan);
+    statusLabel.appendChild(statusSelect);
+
+    const minsLabel = document.createElement("label");
+    minsLabel.className = "field";
+    const minsSpan = document.createElement("span");
+    const minsInput = document.createElement("input");
+    minsInput.type = "number";
+    minsInput.name = "auto_resume_minutes";
+    minsInput.id = "auto-resume-minutes";
+    minsInput.min = "5";
+    minsInput.max = "1440";
+    minsInput.value = "30";
+    minsLabel.appendChild(minsSpan);
+    minsLabel.appendChild(minsInput);
+
+    grid.appendChild(statusLabel);
+    grid.appendChild(minsLabel);
+    wrap.appendChild(h4);
+    wrap.appendChild(sub);
+    wrap.appendChild(grid);
+
+    const welcomeSec = document.getElementById("welcome-message-section");
+    if (welcomeSec && welcomeSec.parentNode === aiForm) {
+      aiForm.insertBefore(wrap, welcomeSec.nextSibling);
+    } else {
+      const promptField = aiForm.querySelector('textarea[name="system_prompt"]');
+      const promptWrapper = promptField ? promptField.closest("label.field") : null;
+      if (promptWrapper && promptWrapper.parentNode === aiForm) {
+        aiForm.insertBefore(wrap, promptWrapper);
+      } else {
+        aiForm.appendChild(wrap);
+      }
+    }
+
+    function renderAutoResumeCopy() {
+      const copy = UI_COPY[currentLang];
+      h4.textContent = copy.autoResumeTitle;
+      sub.textContent = copy.autoResumeSub;
+      statusSpan.textContent = copy.autoResumeStatusLabel;
+      optOn.textContent = copy.autoResumeOnOpt;
+      optOff.textContent = copy.autoResumeOffOpt;
+      minsSpan.textContent = copy.autoResumeMinsLabel;
+    }
+
+    renderAutoResumeCopy();
+    langListeners.push(renderAutoResumeCopy);
+
+    safeFetchJson("/api/settings").then((s) => {
+      if (!s) return;
+      if (typeof s.auto_resume_enabled === "string") {
+        statusSelect.value = s.auto_resume_enabled === "false" ? "false" : "true";
+      }
+      if (typeof s.auto_resume_minutes === "string" && s.auto_resume_minutes.trim()) {
+        minsInput.value = s.auto_resume_minutes.trim();
       }
     });
   }
@@ -2277,6 +2385,7 @@
     initLeadsBeginnerHelpers();
     initAiStudioPresets();
     initWelcomeMessageSection();
+    initAutoResumeSection();
     initKbStarterTemplates();
     initChannelsBeginnerGuide();
     initCommandPalette();
