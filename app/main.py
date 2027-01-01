@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app import backup_manager, business_hours, handoff, kb_importer, lead_extractor, llm_client, meta_client, meta_compliance, meta_oauth, price_redirect, processor, telegram_client, telegram_commands, whatsapp_qr_bridge
+from app import automation_status, backup_manager, business_hours, handoff, kb_importer, lead_extractor, llm_client, meta_client, meta_compliance, meta_oauth, price_redirect, processor, telegram_client, telegram_commands, whatsapp_qr_bridge
 from app.config import (
     COOKIE_SECURE,
     LOGIN_LOCKOUT_SECONDS,
@@ -185,6 +185,11 @@ class ModelChatPayload(BaseModel):
     target: str = Field(default="auto")
     use_kb: bool = True
     use_system_prompt: bool = True
+
+
+class GuardrailTogglePayload(BaseModel):
+    key: str = Field(..., min_length=2, max_length=64)
+    value: str | bool | int
 
 
 class LLMHealthCheckPayload(BaseModel):
@@ -1695,6 +1700,29 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
             "configured": configured,
             "commands": telegram_commands.get_command_catalog(),
         }
+
+    @app.get("/api/guardrails/status")
+    async def api_guardrails_status(
+        _: dict = Depends(require_user),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        return automation_status.collect_guardrails_status(repo)
+
+    @app.post("/api/guardrails/toggle")
+    async def api_guardrails_toggle(
+        body: GuardrailTogglePayload,
+        admin: dict = Depends(require_admin),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        try:
+            return automation_status.apply_guardrail_toggle(
+                repo,
+                body.key,
+                body.value,
+                actor=str(admin.get("username") or "admin"),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     @app.get("/api/kb")
     async def api_list_kb(_: dict = Depends(require_user), repo: Database = Depends(get_db)) -> list[dict[str, Any]]:
