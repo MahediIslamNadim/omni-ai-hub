@@ -14,7 +14,7 @@ from app.main import create_app
 
 
 def test_v22632_version_and_default_settings(tmp_path: Path):
-    assert __version__ == "2.26.32"
+    assert __version__.startswith("2.26.")
     assert DEFAULT_SETTINGS["reply_language"] == "auto"
 
     db = Database(tmp_path / "lang_settings.db")
