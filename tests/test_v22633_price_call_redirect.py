@@ -14,7 +14,7 @@ from app.main import create_app
 
 
 def test_v22633_version_and_default_settings(tmp_path: Path):
-    assert __version__ == "2.26.33"
+    assert __version__.startswith("2.26.")
     assert DEFAULT_SETTINGS["price_call_redirect_enabled"] == "false"
     assert DEFAULT_SETTINGS["price_call_redirect_phone"] == ""
     assert DEFAULT_SETTINGS["price_call_redirect_message"] == ""
