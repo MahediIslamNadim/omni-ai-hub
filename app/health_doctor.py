@@ -16,7 +16,7 @@ import httpx
 
 from app import __version__
 from app.config import BASE_DIR, COOKIE_SECURE, SECRET_FILE
-from app import auth_audit, backup_manager, db_maintenance, handoff, kb_auditor, lead_sla_audit, llm_telemetry, log_shield, model_registry, prompt_shield, quota_guard, reply_cache, reply_guardrail, security, vps_hardening, webhook_telemetry
+from app import auth_audit, backup_manager, db_maintenance, delivery_dlq_audit, handoff, kb_auditor, lead_sla_audit, llm_telemetry, log_shield, model_registry, prompt_shield, quota_guard, reply_cache, reply_guardrail, security, vps_hardening, webhook_telemetry
 from app.database import Database, utc_now
 
 
@@ -922,6 +922,31 @@ def run_production_doctor(
                 "fail",
                 f"High outbound failure count: {failed_24h} failed messages in the last 24h.",
                 "Verify WhatsApp/Messenger tokens or QR bridge status and run Delivery Recovery.",
+            )
+        )
+
+    try:
+        dlq_audit = delivery_dlq_audit.audit_delivery_dlq(db, window_hours=24)
+        dlq_fix_hint = dlq_audit["recommendations"][0] if dlq_audit["recommendations"] else ""
+        checks.append(
+            _check(
+                "delivery_dlq_health",
+                "operations",
+                "Outbound Delivery DLQ & Retry Queue",
+                dlq_audit["status"],
+                dlq_audit["summary"],
+                dlq_fix_hint,
+            )
+        )
+    except Exception as exc:
+        checks.append(
+            _check(
+                "delivery_dlq_health",
+                "operations",
+                "Outbound Delivery DLQ & Retry Queue",
+                "warn",
+                f"Unable to audit outbound delivery DLQ ({type(exc).__name__}).",
+                "Run 'venv/bin/python scripts/vps_delivery_audit.py' on the VPS.",
             )
         )
 
