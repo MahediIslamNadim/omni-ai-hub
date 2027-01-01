@@ -1,5 +1,5 @@
 /* ==========================================================================
-   OmniAI Hub v2.26.34 — Theme Engine, Brand Logo, Bilingual Beginner Guide
+   OmniAI Hub v2.26.35 — Theme Engine, Brand Logo, Bilingual Beginner Guide
    (EN / বাংলা), 1-Click Setup Troubleshooter, KB Starter Templates,
    AI Studio Persona Presets, Channel Setup Chooser, Inbox Starter Replies
    & Command Palette (Ctrl+K)
@@ -137,6 +137,8 @@
       priceRedirectSampleBtn: "Fill Sample Bengali Reply",
       simFirstSmsLabel: "Simulate as New Customer (1st SMS — tests Auto Welcome Message)",
       simQuickLabel: "1-Click Quick Scenarios:",
+      resumeAllPausedBtn: "▶ Resume All Paused ({n})",
+      resumeAllPausedDone: "AI auto-reply resumed for {n} paused conversation(s).",
       tsTitle: "1-Click Setup Troubleshooter & Help",
       tsSub:
         "Automatically checks your AI, Knowledge Base, Channels & Inbox — and shows 1-click fixes in plain language.",
@@ -250,6 +252,8 @@
       priceRedirectSampleBtn: "নমুনা বাংলা মেসেজ বসান",
       simFirstSmsLabel: "নতুন কাস্টমারের ১ম মেসেজ হিসেবে টেস্ট করুন (Auto Welcome টেস্ট)",
       simQuickLabel: "১-ক্লিক টেস্ট সিনারিও:",
+      resumeAllPausedBtn: "▶ সব পজড AI চালু করুন ({n})",
+      resumeAllPausedDone: "মোট {n}টি পজড চ্যাটে AI অটো-রিপ্লাই চালু করা হয়েছে।",
       tsTitle: "১-ক্লিক সেটআপ ট্রাবলশুটার ও হেল্প",
       tsSub:
         "আপনার AI, Knowledge Base, Channels ও Inbox অটো চেক করে সহজ ভাষায় সমাধান দেখায়।",
@@ -2736,6 +2740,58 @@
     });
   }
 
+  function initInboxAutoResumeControls() {
+    const qfBar = document.getElementById("inbox-quick-filters");
+    if (!qfBar || document.getElementById("inbox-resume-all-btn")) return;
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.id = "inbox-resume-all-btn";
+    btn.className = "btn btn-primary btn-xs hidden";
+    btn.style.marginLeft = "auto";
+    btn.dataset.pausedCount = "0";
+    qfBar.appendChild(btn);
+
+    function syncLabel() {
+      const copy = UI_COPY[currentLang] || UI_COPY.en;
+      btn.dataset.labelTpl = copy.resumeAllPausedBtn;
+      const n = btn.dataset.pausedCount || "0";
+      btn.textContent = copy.resumeAllPausedBtn.replace("{n}", n);
+    }
+
+    btn.addEventListener("click", async () => {
+      if (btn.disabled) return;
+      btn.disabled = true;
+      try {
+        const res = await fetch("/api/contacts/resume-all-paused", {
+          method: "POST",
+          credentials: "same-origin",
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.ok) {
+          const copy = UI_COPY[currentLang] || UI_COPY.en;
+          const msg = copy.resumeAllPausedDone.replace("{n}", String(data.resumed || 0));
+          if (typeof window.showToast === "function") {
+            window.showToast(msg);
+          }
+          if (typeof window.loadContacts === "function") {
+            await window.loadContacts();
+          }
+          if (window.state && window.state.selectedContactId && typeof window.loadThread === "function") {
+            await window.loadThread(window.state.selectedContactId);
+          }
+        }
+      } catch (_err) {
+        // Ignore network errors cleanly
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    syncLabel();
+    langListeners.push(syncLabel);
+  }
+
   function boot() {
     initBrandLogo();
     applyTheme(resolveInitialTheme());
@@ -2757,6 +2813,7 @@
     initReplyLanguageSection();
     initPriceCallRedirectSection();
     initSimulatorQuickTests();
+    initInboxAutoResumeControls();
     initKbStarterTemplates();
     initChannelsBeginnerGuide();
     initCommandPalette();
