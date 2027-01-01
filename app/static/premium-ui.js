@@ -1,5 +1,5 @@
 /* ==========================================================================
-   OmniAI Hub v2.26.29 — Theme Engine, Brand Logo, Bilingual Beginner Guide
+   OmniAI Hub v2.26.30 — Theme Engine, Brand Logo, Bilingual Beginner Guide
    (EN / বাংলা), 1-Click Setup Troubleshooter, KB Starter Templates,
    AI Studio Persona Presets, Channel Setup Chooser, Inbox Starter Replies
    & Command Palette (Ctrl+K)
@@ -107,6 +107,14 @@
       leadsSub:
         "AI automatically saves customer names, phone numbers, and booking details from chats here. Use the 1-click filters below to see who needs a call.",
       leadsExportBtn: "Download Excel / CSV",
+      welcomeTitle: "Auto Welcome Message (First SMS)",
+      welcomeSub:
+        "When enabled, every brand-new customer immediately gets this exact message on their first SMS (before normal AI replies).",
+      welcomeStatusLabel: "Auto Welcome Message (On / Off)",
+      welcomeOffOpt: "Disabled (AI replies normally)",
+      welcomeOnOpt: "Enabled (Send exact welcome message on 1st SMS)",
+      welcomeTextLabel: "Exact Welcome Message Text",
+      welcomeSampleBtn: "Fill Sample Bengali Welcome",
       tsTitle: "1-Click Setup Troubleshooter & Help",
       tsSub:
         "Automatically checks your AI, Knowledge Base, Channels & Inbox — and shows 1-click fixes in plain language.",
@@ -190,6 +198,14 @@
       leadsSub:
         "WhatsApp বা Messenger চ্যাট থেকে কাস্টমারের নাম, ফোন ও সিরিয়াল/অর্ডার তথ্য AI এখানে অটো সেভ করে। নিচের ১-ক্লিক ফিল্টার দিয়ে দ্রুত তালিকা দেখুন।",
       leadsExportBtn: "Excel / CSV ডাউনলোড",
+      welcomeTitle: "নতুন কাস্টমারের অটো স্বাগতম মেসেজ (First SMS)",
+      welcomeSub:
+        "এটি অন থাকলে কোনো নতুন কাস্টমার প্রথমবার মেসেজ দিলেই হুবহু নিচের বিস্তারিত মেসেজটি সাথে সাথে চলে যাবে (পরের মেসেজ থেকে AI স্বাভাবিক উত্তর দেবে)।",
+      welcomeStatusLabel: "অটো স্বাগতম মেসেজ (অন / অফ)",
+      welcomeOffOpt: "বন্ধ (স্বাভাবিক AI রিপ্লাই চলবে)",
+      welcomeOnOpt: "চালু (নতুন কাস্টমারের প্রথম মেসেজে হুবহু পাঠাবে)",
+      welcomeTextLabel: "বিস্তারিত স্বাগতম মেসেজ (হুবহু যা যাবে)",
+      welcomeSampleBtn: "নমুনা বাংলা মেসেজ বসান",
       tsTitle: "১-ক্লিক সেটআপ ট্রাবলশুটার ও হেল্প",
       tsSub:
         "আপনার AI, Knowledge Base, Channels ও Inbox অটো চেক করে সহজ ভাষায় সমাধান দেখায়।",
@@ -390,6 +406,118 @@
 
   function toggleGuideLanguage() {
     setGuideLanguage(currentLang === "bn" ? "en" : "bn");
+  }
+
+  /* --- Auto Welcome Message (First SMS) Controls inside AI Studio (#ai-settings-form) --- */
+  const SAMPLE_BN_WELCOME_TEXT =
+    "আসসালামু আলাইকুম ওয়া রহমাতুল্লাহ!\nআমাদের প্রতিষ্ঠানে আপনাকে স্বাগতম।\n\n• আমাদের সার্ভিস ও সুবিধাসমূহ এখানে লিখুন\n• ঠিকানা: [আপনার ঠিকানা লিখুন]\n• সরাসরি কল / ফি জানতে: [আপনার মোবাইল নম্বর লিখুন]\n\nসিরিয়াল বা বিস্তারিত জানতে আপনার নাম ও মোবাইল নম্বর লিখে পাঠান।";
+
+  function initWelcomeMessageSection() {
+    const aiForm = document.getElementById("ai-settings-form");
+    if (!aiForm || document.getElementById("welcome-message-section")) return;
+
+    const wrap = document.createElement("div");
+    wrap.id = "welcome-message-section";
+    wrap.style.margin = "14px 0";
+    wrap.style.padding = "14px 16px";
+    wrap.style.borderRadius = "12px";
+    wrap.style.border = "1px solid var(--border, rgba(16,185,129,0.28))";
+    wrap.style.background = "var(--surface-2, rgba(16,185,129,0.05))";
+
+    const topRow = document.createElement("div");
+    topRow.style.display = "flex";
+    topRow.style.flexWrap = "wrap";
+    topRow.style.alignItems = "center";
+    topRow.style.justifyContent = "space-between";
+    topRow.style.gap = "8px";
+    topRow.style.marginBottom = "10px";
+
+    const titleWrap = document.createElement("div");
+    const h4 = document.createElement("div");
+    h4.style.fontWeight = "700";
+    h4.style.fontSize = "0.95rem";
+    const sub = document.createElement("p");
+    sub.className = "muted small";
+    sub.style.margin = "4px 0 0 0";
+    titleWrap.appendChild(h4);
+    titleWrap.appendChild(sub);
+
+    const sampleBtn = document.createElement("button");
+    sampleBtn.type = "button";
+    sampleBtn.id = "welcome-sample-fill-btn";
+    sampleBtn.className = "btn btn-secondary btn-sm";
+
+    topRow.appendChild(titleWrap);
+    topRow.appendChild(sampleBtn);
+
+    const statusLabel = document.createElement("label");
+    statusLabel.className = "field";
+    const statusSpan = document.createElement("span");
+    const statusSelect = document.createElement("select");
+    statusSelect.name = "welcome_message_enabled";
+    statusSelect.id = "welcome-message-enabled";
+    const optOff = document.createElement("option");
+    optOff.value = "false";
+    const optOn = document.createElement("option");
+    optOn.value = "true";
+    statusSelect.appendChild(optOff);
+    statusSelect.appendChild(optOn);
+    statusLabel.appendChild(statusSpan);
+    statusLabel.appendChild(statusSelect);
+
+    const textLabel = document.createElement("label");
+    textLabel.className = "field";
+    const textSpan = document.createElement("span");
+    const textarea = document.createElement("textarea");
+    textarea.name = "welcome_message_text";
+    textarea.id = "welcome-message-text";
+    textarea.rows = 6;
+    textLabel.appendChild(textSpan);
+    textLabel.appendChild(textarea);
+
+    sampleBtn.addEventListener("click", () => {
+      if (!textarea.value.trim()) {
+        textarea.value = SAMPLE_BN_WELCOME_TEXT;
+      }
+      statusSelect.value = "true";
+      textarea.focus();
+    });
+
+    wrap.appendChild(topRow);
+    wrap.appendChild(statusLabel);
+    wrap.appendChild(textLabel);
+
+    const promptField = aiForm.querySelector('textarea[name="system_prompt"]');
+    const promptWrapper = promptField ? promptField.closest("label.field") : null;
+    if (promptWrapper && promptWrapper.parentNode === aiForm) {
+      aiForm.insertBefore(wrap, promptWrapper);
+    } else {
+      aiForm.appendChild(wrap);
+    }
+
+    function renderWelcomeCopy() {
+      const copy = UI_COPY[currentLang];
+      h4.textContent = copy.welcomeTitle;
+      sub.textContent = copy.welcomeSub;
+      sampleBtn.textContent = copy.welcomeSampleBtn;
+      statusSpan.textContent = copy.welcomeStatusLabel;
+      optOff.textContent = copy.welcomeOffOpt;
+      optOn.textContent = copy.welcomeOnOpt;
+      textSpan.textContent = copy.welcomeTextLabel;
+    }
+
+    renderWelcomeCopy();
+    langListeners.push(renderWelcomeCopy);
+
+    safeFetchJson("/api/settings").then((s) => {
+      if (!s) return;
+      if (typeof s.welcome_message_enabled === "string") {
+        statusSelect.value = s.welcome_message_enabled === "true" ? "true" : "false";
+      }
+      if (typeof s.welcome_message_text === "string" && !textarea.value) {
+        textarea.value = s.welcome_message_text;
+      }
+    });
   }
 
   /* --- Beginner-Friendly Orders & Leads Quick-Guide & 1-Click Filters (#tab-leads) --- */
@@ -2148,6 +2276,7 @@
     initModelChatBeginnerPrompts();
     initLeadsBeginnerHelpers();
     initAiStudioPresets();
+    initWelcomeMessageSection();
     initKbStarterTemplates();
     initChannelsBeginnerGuide();
     initCommandPalette();
