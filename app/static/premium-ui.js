@@ -1,5 +1,5 @@
 /* ==========================================================================
-   OmniAI Hub v2.26.27 — Theme Engine, Brand Logo, Bilingual Beginner Guide
+   OmniAI Hub v2.26.28 — Theme Engine, Brand Logo, Bilingual Beginner Guide
    (EN / বাংলা), 1-Click Setup Troubleshooter, KB Starter Templates,
    AI Studio Persona Presets, Channel Setup Chooser, Inbox Starter Replies
    & Command Palette (Ctrl+K)
@@ -98,6 +98,11 @@
         "Pick any customer on the left to read their chat. Click Pause AI (Take Over) anytime to reply yourself, or use the 1-Click Starter Replies below.",
       inboxTipHide: "Got it",
       inboxStarterLabel: "1-Click Starter Replies:",
+      mcTitle: "Safe AI Test Lab (No Real Customers Messaged)",
+      mcSub:
+        "Test how your AI answers using your real Knowledge Base & System Prompt. Click any sample question below to try it out.",
+      mcCheckBtn: "Run Model Health Check",
+      mcSampleLabel: "1-Click Test Questions:",
       tsTitle: "1-Click Setup Troubleshooter & Help",
       tsSub:
         "Automatically checks your AI, Knowledge Base, Channels & Inbox — and shows 1-click fixes in plain language.",
@@ -172,6 +177,11 @@
         "বাম পাশ থেকে যেকোনো কাস্টমার সিলেক্ট করে চ্যাট দেখুন। নিজে রিপ্লাই দিতে Pause AI বাটনে ক্লিক করুন অথবা নিচের ১-ক্লিক স্টার্টার রিপ্লাই ব্যবহার করুন।",
       inboxTipHide: "বুঝেছি",
       inboxStarterLabel: "১-ক্লিক স্টার্টার রিপ্লাই:",
+      mcTitle: "নিরাপদ AI টেস্ট ল্যাব (আসল কাস্টমারের কাছে মেসেজ যাবে না)",
+      mcSub:
+        "আপনার আসল Knowledge Base ও System Prompt দিয়ে AI কেমন উত্তর দেয় তা নিরাপদে পরীক্ষা করুন। নিচের যেকোনো নমুনা প্রশ্নে ক্লিক করুন।",
+      mcCheckBtn: "সব মডেল চেক করুন",
+      mcSampleLabel: "১-ক্লিক টেস্ট প্রশ্ন:",
       tsTitle: "১-ক্লিক সেটআপ ট্রাবলশুটার ও হেল্প",
       tsSub:
         "আপনার AI, Knowledge Base, Channels ও Inbox অটো চেক করে সহজ ভাষায় সমাধান দেখায়।",
@@ -372,6 +382,142 @@
 
   function toggleGuideLanguage() {
     setGuideLanguage(currentLang === "bn" ? "en" : "bn");
+  }
+
+  /* --- Beginner-Friendly AI Test Lab Helper & 1-Click Sample Prompts (#tab-model-chat) --- */
+  const MODEL_CHAT_SAMPLE_PROMPTS = [
+    {
+      id: "price",
+      labelEn: "Ask Price",
+      labelBn: "দাম জিজ্ঞেস করুন",
+      textEn: "What are your services and prices?",
+      textBn: "আপনাদের সার্ভিস ও ফি/দাম কত?",
+    },
+    {
+      id: "location",
+      labelEn: "Ask Location & Hours",
+      labelBn: "ঠিকানা ও সময়",
+      textEn: "Where is your location and what are your opening hours?",
+      textBn: "আপনাদের ঠিকানা কোথায় এবং কয়টা থেকে কয়টা খোলা থাকে?",
+    },
+    {
+      id: "booking",
+      labelEn: "Test Booking / Order",
+      labelBn: "সিরিয়াল বা অর্ডার টেস্ট",
+      textEn: "I want to book an appointment for tomorrow. My name is Rahim, phone 01700000000.",
+      textBn: "আমি আগামীকালের জন্য একটি সিরিয়াল বুক করতে চাই। আমার নাম রহিম, মোবাইল ০১৭০০০০০০০০।",
+    },
+    {
+      id: "handoff",
+      labelEn: "Test Human Handoff",
+      labelBn: "মানুষের সাহায্য টেস্ট",
+      textEn: "I have an urgent question and want to talk to a real staff member directly.",
+      textBn: "আমার জরুরি কিছু জানার আছে, আমি সরাসরি আপনাদের অফিসের কারো সাথে কথা বলতে চাই।",
+    },
+  ];
+
+  function initModelChatBeginnerPrompts() {
+    const mcTab = document.getElementById("tab-model-chat");
+    if (!mcTab) return;
+
+    let headingEl = null;
+    let subEl = null;
+    let healthShortcutBtn = null;
+
+    if (!document.getElementById("model-chat-beginner-bar")) {
+      const bar = document.createElement("div");
+      bar.id = "model-chat-beginner-bar";
+      bar.className = "card";
+      bar.style.display = "flex";
+      bar.style.flexWrap = "wrap";
+      bar.style.alignItems = "center";
+      bar.style.justifyContent = "space-between";
+      bar.style.gap = "10px";
+      bar.style.marginBottom = "12px";
+      bar.style.padding = "12px 16px";
+      bar.style.borderRadius = "12px";
+      bar.style.border = "1px solid var(--border, rgba(16,185,129,0.28))";
+
+      const textWrap = document.createElement("div");
+      textWrap.style.flex = "1 1 320px";
+
+      headingEl = document.createElement("div");
+      headingEl.style.fontWeight = "700";
+      headingEl.style.fontSize = "0.95rem";
+
+      subEl = document.createElement("p");
+      subEl.className = "muted small";
+      subEl.style.margin = "4px 0 0 0";
+
+      textWrap.appendChild(headingEl);
+      textWrap.appendChild(subEl);
+
+      healthShortcutBtn = document.createElement("button");
+      healthShortcutBtn.type = "button";
+      healthShortcutBtn.id = "model-chat-quick-health-btn";
+      healthShortcutBtn.className = "btn btn-secondary btn-sm";
+      healthShortcutBtn.addEventListener("click", () => {
+        const origBtn = document.getElementById("model-chat-health-btn");
+        if (origBtn) origBtn.click();
+      });
+
+      bar.appendChild(textWrap);
+      bar.appendChild(healthShortcutBtn);
+      mcTab.insertBefore(bar, mcTab.firstChild);
+    }
+
+    const mcForm = document.getElementById("model-chat-form");
+    const mcInput = document.getElementById("model-chat-input");
+    let sampleLabelEl = null;
+    const sampleBtns = [];
+
+    if (mcForm && mcForm.parentNode && !document.getElementById("model-chat-sample-prompts")) {
+      const strip = document.createElement("div");
+      strip.id = "model-chat-sample-prompts";
+      strip.style.display = "flex";
+      strip.style.flexWrap = "wrap";
+      strip.style.alignItems = "center";
+      strip.style.gap = "6px";
+      strip.style.padding = "8px 12px 2px 12px";
+
+      sampleLabelEl = document.createElement("span");
+      sampleLabelEl.className = "muted small";
+      sampleLabelEl.style.fontWeight = "600";
+      strip.appendChild(sampleLabelEl);
+
+      MODEL_CHAT_SAMPLE_PROMPTS.forEach((item) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn btn-secondary btn-sm";
+        btn.setAttribute("data-model-sample", item.id);
+        btn.style.fontSize = "0.76rem";
+        btn.style.padding = "3px 9px";
+        btn.addEventListener("click", () => {
+          if (mcInput) {
+            mcInput.value = currentLang === "bn" ? item.textBn : item.textEn;
+            mcInput.focus();
+          }
+        });
+        strip.appendChild(btn);
+        sampleBtns.push({ btn, item });
+      });
+
+      mcForm.parentNode.insertBefore(strip, mcForm);
+    }
+
+    function renderModelChatHelperCopy() {
+      const copy = UI_COPY[currentLang];
+      if (headingEl) headingEl.textContent = copy.mcTitle;
+      if (subEl) subEl.textContent = copy.mcSub;
+      if (healthShortcutBtn) healthShortcutBtn.textContent = copy.mcCheckBtn;
+      if (sampleLabelEl) sampleLabelEl.textContent = copy.mcSampleLabel;
+      sampleBtns.forEach(({ btn, item }) => {
+        btn.textContent = currentLang === "bn" ? item.labelBn : item.labelEn;
+      });
+    }
+
+    renderModelChatHelperCopy();
+    langListeners.push(renderModelChatHelperCopy);
   }
 
   /* --- Beginner-Friendly Live Inbox Banner & 1-Click Starter Replies --- */
@@ -1892,6 +2038,7 @@
     initBeginnerTroubleshooter();
     initBeginnerQuickStart();
     initInboxBeginnerHelpers();
+    initModelChatBeginnerPrompts();
     initAiStudioPresets();
     initKbStarterTemplates();
     initChannelsBeginnerGuide();
