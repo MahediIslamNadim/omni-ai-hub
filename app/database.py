@@ -106,6 +106,8 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "backup_retention_count": "14",
     "welcome_message_enabled": "false",
     "welcome_message_text": "",
+    "auto_resume_enabled": "true",
+    "auto_resume_minutes": "30",
 }
 
 VALID_USER_ROLES = {"admin", "agent"}
