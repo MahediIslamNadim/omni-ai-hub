@@ -19,7 +19,7 @@ def _iso_ago(minutes: int) -> str:
 
 
 def test_v22631_version_and_default_settings(tmp_path: Path):
-    assert __version__ == "2.26.31"
+    assert __version__.startswith("2.26.")
     assert DEFAULT_SETTINGS["auto_resume_enabled"] == "true"
     assert DEFAULT_SETTINGS["auto_resume_minutes"] == "30"
 

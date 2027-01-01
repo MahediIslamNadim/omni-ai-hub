@@ -64,15 +64,36 @@ def retrieve_relevant_kb(
     return kb_retriever.retrieve_relevant_kb(user_message, kb_entries, top_k=top_k)
 
 
+def build_reply_language_directive(reply_language: str | None) -> str:
+    """Return strict reply-language instruction for 'bn' or 'en', or empty string for 'auto'."""
+    mode = (reply_language or "auto").strip().lower()
+    if mode == "bn":
+        return (
+            "STRICT REPLY LANGUAGE RULE: Always reply exclusively in clear, natural, polite Bengali (বাংলা লিপি), "
+            "even if the customer writes in English, Banglish, or mixed text. "
+            "Keep phone numbers, medical terms, and brand names clear and readable."
+        )
+    if mode == "en":
+        return (
+            "STRICT REPLY LANGUAGE RULE: Always reply exclusively in clear, natural, polite English, "
+            "regardless of the customer's input language."
+        )
+    return ""
+
+
 def build_system_prompt(
     base_prompt: str,
     business_name: str,
     relevant_kb: list[dict[str, Any]],
+    reply_language: str = "auto",
 ) -> str:
     sections = [
         f"Business Name: {business_name}",
         base_prompt.strip(),
     ]
+    lang_directive = build_reply_language_directive(reply_language)
+    if lang_directive:
+        sections.append(lang_directive)
     if relevant_kb:
         kb_lines = ["\n### Verified Business Knowledge Base (Use these facts strictly):"]
         for item in relevant_kb:
@@ -718,6 +739,7 @@ async def generate_ai_reply(
             settings.get("system_prompt", ""),
             settings.get("business_name", "Business"),
             relevant_kb,
+            reply_language=settings.get("reply_language", "auto"),
         )
         messages = _build_messages(
             system_text=system_text,
