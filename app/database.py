@@ -108,6 +108,7 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "welcome_message_text": "",
     "auto_resume_enabled": "true",
     "auto_resume_minutes": "30",
+    "reply_language": "auto",
 }
 
 VALID_USER_ROLES = {"admin", "agent"}
