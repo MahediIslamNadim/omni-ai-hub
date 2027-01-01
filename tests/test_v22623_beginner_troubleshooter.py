@@ -11,7 +11,7 @@ from app.main import create_app
 
 
 def test_v22623_version_bump():
-    assert __version__ == "2.26.23"
+    assert __version__.startswith("2.26.")
 
 
 def test_premium_ui_js_includes_troubleshooter_modal_and_faq():

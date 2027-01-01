@@ -1,6 +1,6 @@
 /* ==========================================================================
-   OmniAI Hub v2.26.23 — Theme Engine, Brand Logo, Beginner Quick-Start Guide,
-   1-Click Setup Troubleshooter & Command Palette (Ctrl+K)
+   OmniAI Hub v2.26.24 — Theme Engine, Brand Logo, Bilingual Beginner Guide
+   (EN / বাংলা), 1-Click Setup Troubleshooter, KB Starter Templates & Ctrl+K
    Zero External Dependencies, Strict CSP 'self' Compatible
    ========================================================================== */
 (function () {
@@ -9,7 +9,137 @@
   const THEME_KEY = "omni_ui_theme";
   const ACCENT_KEY = "omni_ui_accent";
   const QUICKSTART_COLLAPSED_KEY = "omni_quickstart_collapsed";
+  const UI_LANG_KEY = "omni_ui_lang";
   const VALID_ACCENTS = ["emerald", "ocean", "indigo", "graphite"];
+
+  function resolveInitialLang() {
+    try {
+      const saved = window.localStorage.getItem(UI_LANG_KEY);
+      if (saved === "bn" || saved === "en") return saved;
+    } catch (_) {
+      /* ignore */
+    }
+    return "en";
+  }
+
+  let currentLang = resolveInitialLang();
+
+  const UI_COPY = {
+    en: {
+      qsTitle: "Quick Start Guide (4 Easy Steps)",
+      qsSubtitle:
+        "New here? Follow these 4 simple steps to launch automatic AI replies — no coding or terminal needed.",
+      qsTroubleshoot: "Fix-It Troubleshooter",
+      qsRefresh: "Refresh Status",
+      qsShow: "Show Guide",
+      qsHide: "Hide Guide",
+      qsLangBtn: "বাংলা",
+      qsChecking: "Checking setup...",
+      qsSignIn: "Sign in to track progress",
+      qsAllReady: "All 4 Steps Ready!",
+      qsDoneLabel: "Done",
+      qsStepPrefix: "Step ",
+      steps: [
+        {
+          id: "ai",
+          num: 1,
+          title: "Connect AI Brain",
+          desc: "Add your AI API key & pick a model so your assistant can write replies.",
+          cta: "Open AI Studio",
+          tab: "ai-studio",
+        },
+        {
+          id: "kb",
+          num: 2,
+          title: "Add Business Info",
+          desc: "Save your services, prices, address & FAQs in the Knowledge Base.",
+          cta: "Open Knowledge Base",
+          tab: "kb",
+        },
+        {
+          id: "channels",
+          num: 3,
+          title: "Connect Channels",
+          desc: "Link WhatsApp or Facebook Messenger to receive customer messages.",
+          cta: "Open Channels",
+          tab: "channels",
+        },
+        {
+          id: "inbox",
+          num: 4,
+          title: "Turn On & Watch Live",
+          desc: "Enable Master AI Auto-Reply and test or monitor chats in Live Inbox.",
+          cta: "Open Live Inbox",
+          tab: "inbox",
+        },
+      ],
+      kbStarterTitle: "Quick-Add Starter Templates (1-Click Fill)",
+      kbStarterSub:
+        "Not sure what to write? Pick a template below to pre-fill the form, edit your real details, and click Save Entry.",
+      kbFilledNotice: "Template filled! Edit your real details below and click Save Entry.",
+      tsTitle: "1-Click Setup Troubleshooter & Help",
+      tsSub:
+        "Automatically checks your AI, Knowledge Base, Channels & Inbox — and shows 1-click fixes in plain language.",
+      tsFaqHead: "Quick Answers for Beginners",
+    },
+    bn: {
+      qsTitle: "কুইক স্টার্ট গাইড (সহজ ৪ ধাপ)",
+      qsSubtitle:
+        "নতুন ইউজার? কোনো কোডিং বা টার্মিনাল ছাড়াই এই ৪টি সহজ ধাপ অনুসরণ করে অটো AI রিপ্লাই চালু করুন।",
+      qsTroubleshoot: "১-ক্লিক সমস্যা চেক",
+      qsRefresh: "স্ট্যাটাস রিফ্রেশ",
+      qsShow: "গাইড দেখুন",
+      qsHide: "গাইড লুকান",
+      qsLangBtn: "English",
+      qsChecking: "সেটআপ চেক হচ্ছে...",
+      qsSignIn: "প্রগ্রেস দেখতে লগইন করুন",
+      qsAllReady: "৪টি ধাপই রেডি!",
+      qsDoneLabel: "সম্পন্ন",
+      qsStepPrefix: "ধাপ ",
+      steps: [
+        {
+          id: "ai",
+          num: 1,
+          title: "AI মডেল কানেক্ট করুন",
+          desc: "আপনার AI API Key ও মডেল সেট করুন যেন অ্যাসিস্ট্যান্ট অটো রিপ্লাই লিখতে পারে।",
+          cta: "AI Studio খুলুন",
+          tab: "ai-studio",
+        },
+        {
+          id: "kb",
+          num: 2,
+          title: "ব্যবসার তথ্য যোগ করুন",
+          desc: "Knowledge Base-এ আপনার সার্ভিস, দাম, ঠিকানা ও সাধারণ প্রশ্নোত্তর সেভ করুন।",
+          cta: "Knowledge Base খুলুন",
+          tab: "kb",
+        },
+        {
+          id: "channels",
+          num: 3,
+          title: "WhatsApp / Messenger যুক্ত করুন",
+          desc: "কাস্টমারের মেসেজ পেতে WhatsApp অথবা Facebook Messenger কানেক্ট করুন।",
+          cta: "Channels খুলুন",
+          tab: "channels",
+        },
+        {
+          id: "inbox",
+          num: 4,
+          title: "চালু করুন ও লাইভ দেখুন",
+          desc: "Master AI Auto-Reply অন করুন এবং Live Inbox-এ কাস্টমারদের চ্যাট দেখুন।",
+          cta: "Live Inbox খুলুন",
+          tab: "inbox",
+        },
+      ],
+      kbStarterTitle: "১-ক্লিক স্টার্টার টেমপ্লেট (সহজে শুরু করুন)",
+      kbStarterSub:
+        "কী লিখবেন বুঝতে পারছেন না? নিচের যেকোনো বাটনে ক্লিক করে ফর্ম অটো-ফিল করুন, তারপর নিজের তথ্য বসিয়ে Save Entry দিন।",
+      kbFilledNotice: "টেমপ্লেট লোড হয়েছে! নিচে আপনার আসল তথ্য বসিয়ে Save Entry বাটনে ক্লিক করুন।",
+      tsTitle: "১-ক্লিক সেটআপ ট্রাবলশুটার ও হেল্প",
+      tsSub:
+        "আপনার AI, Knowledge Base, Channels ও Inbox অটো চেক করে সহজ ভাষায় সমাধান দেখায়।",
+      tsFaqHead: "নতুনদের জন্য সাধারণ প্রশ্নোত্তর",
+    },
+  };
 
   function initBrandLogo() {
     if (!document.querySelector('link[rel="icon"]')) {
@@ -184,6 +314,193 @@
   let quickStartRefreshFn = null;
   let quickStartExpandFn = null;
   let openTroubleshooterFn = null;
+  const langListeners = [];
+
+  function setGuideLanguage(lang) {
+    currentLang = lang === "bn" ? "bn" : "en";
+    try {
+      window.localStorage.setItem(UI_LANG_KEY, currentLang);
+    } catch (_) {
+      /* ignore */
+    }
+    langListeners.forEach((fn) => {
+      try {
+        fn(currentLang);
+      } catch (_) {
+        /* ignore */
+      }
+    });
+  }
+
+  function toggleGuideLanguage() {
+    setGuideLanguage(currentLang === "bn" ? "en" : "bn");
+  }
+
+  /* --- 1-Click Knowledge Base Starter Templates for Beginners --- */
+  const KB_STARTER_TEMPLATES = [
+    {
+      id: "pricing",
+      labelEn: "Services & Pricing",
+      labelBn: "সার্ভিস ও দাম / ফি",
+      en: {
+        title: "Services & Pricing List",
+        category: "Pricing",
+        keywords: "price, fee, cost, package, dam, koto, দাম, ফি, খরচ",
+        content:
+          "Main Service / Package 1: [Write exact price here]\nMain Service / Package 2: [Write exact price here]\nIncluded benefits: [Write what is included]\nNote: No hidden charges.",
+      },
+      bn: {
+        title: "সার্ভিস ও ফি / দামের তালিকা",
+        category: "Pricing",
+        keywords: "দাম, ফি, খরচ, প্যাকেজ, price, fee, koto, dam",
+        content:
+          "সার্ভিস / প্যাকেজ ১: [এখানে সঠিক দাম লিখুন]\nসার্ভিস / প্যাকেজ ২: [এখানে সঠিক দাম লিখুন]\nপ্যাকেজের সাথে যা থাকছে: [বিস্তারিত লিখুন]\nনোট: কোনো গোপন চার্জ নেই।",
+      },
+    },
+    {
+      id: "location",
+      labelEn: "Location & Hours",
+      labelBn: "ঠিকানা ও সময়সূচি",
+      en: {
+        title: "Business Address & Opening Hours",
+        category: "Location",
+        keywords: "address, location, map, open, time, hours, ঠিকানা, কোথায়, কয়টায়",
+        content:
+          "Address: [Write full shop/clinic address & landmark]\nOpening Days: Saturday to Thursday\nOpening Hours: 9:00 AM – 8:00 PM\nWeekly Off: Friday (or edit as needed)",
+      },
+      bn: {
+        title: "প্রতিষ্ঠানের ঠিকানা ও খোলা থাকার সময়",
+        category: "Location",
+        keywords: "ঠিকানা, কোথায়, লোকেশন, সময়, কয়টায় খোলা, address, location, time",
+        content:
+          "ঠিকানা: [এখানে আপনার সম্পূর্ণ ঠিকানা ও পরিচিত ল্যান্ডমার্ক লিখুন]\nখোলা থাকে: শনিবার থেকে বৃহস্পতিবার\nসময়: সকাল ৯টা – রাত ৮টা\nসাপ্তাহিক বন্ধ: শুক্রবার (প্রয়োজনমতো পরিবর্তন করুন)",
+      },
+    },
+    {
+      id: "booking",
+      labelEn: "Booking / Order Steps",
+      labelBn: "সিরিয়াল / অর্ডার নিয়ম",
+      en: {
+        title: "How to Book an Appointment or Order",
+        category: "Booking",
+        keywords: "book, serial, appointment, order, confirm, সিরিয়াল, বুকিং, অর্ডার",
+        content:
+          "To confirm your booking/order, please send:\n1. Full Name\n2. Mobile Number\n3. Preferred Date / Delivery Address\nOur team will confirm shortly.",
+      },
+      bn: {
+        title: "সিরিয়াল বুকিং বা অর্ডার করার নিয়ম",
+        category: "Booking",
+        keywords: "সিরিয়াল, বুকিং, অর্ডার, কনফার্ম, serial, booking, order",
+        content:
+          "সিরিয়াল বা অর্ডার কনফার্ম করতে অনুগ্রহ করে নিচের তথ্যগুলো দিন:\n১. আপনার নাম\n২. মোবাইল নম্বর\n৩. পছন্দের তারিখ / ঠিকানা\nআমাদের টিম দ্রুত কনফার্ম করে জানাবে।",
+      },
+    },
+    {
+      id: "contact",
+      labelEn: "Contact & Urgent Help",
+      labelBn: "জরুরি যোগাযোগ",
+      en: {
+        title: "Phone Number & Direct Support",
+        category: "Support",
+        keywords: "phone, call, number, urgent, human, doctor, ফোন, নাম্বার, জরুরি",
+        content:
+          "Direct Phone / WhatsApp: [Write your phone number]\nFor urgent issues or speaking directly with our staff, call us during business hours or reply 'call me'.",
+      },
+      bn: {
+        title: "সরাসরি ফোন নম্বর ও জরুরি সাপোর্ট",
+        category: "Support",
+        keywords: "ফোন, নাম্বার, কল, জরুরি, মানুষ, phone, call, number, urgent",
+        content:
+          "সরাসরি কল / হোয়াটসঅ্যাপ: [এখানে আপনার ফোন নম্বর লিখুন]\nজরুরি প্রয়োজনে বা সরাসরি আমাদের প্রতিনিধির সাথে কথা বলতে অফিস সময়ে কল করুন।",
+      },
+    },
+  ];
+
+  function initKbStarterTemplates() {
+    const kbTab = document.getElementById("tab-kb");
+    const kbForm = document.getElementById("kb-form");
+    if (!kbTab || !kbForm || document.getElementById("kb-starter-templates-bar")) return;
+
+    const bar = document.createElement("div");
+    bar.id = "kb-starter-templates-bar";
+    bar.className = "card";
+    bar.style.marginBottom = "14px";
+    bar.style.padding = "14px 16px";
+    bar.style.borderRadius = "12px";
+    bar.style.border = "1px solid var(--border, rgba(16,185,129,0.28))";
+
+    const heading = document.createElement("div");
+    heading.style.fontWeight = "700";
+    heading.style.fontSize = "0.95rem";
+
+    const sub = document.createElement("p");
+    sub.className = "muted small";
+    sub.style.margin = "4px 0 10px 0";
+
+    const btnRow = document.createElement("div");
+    btnRow.style.display = "flex";
+    btnRow.style.flexWrap = "wrap";
+    btnRow.style.gap = "8px";
+
+    const notice = document.createElement("div");
+    notice.id = "kb-starter-notice";
+    notice.className = "small";
+    notice.style.marginTop = "8px";
+    notice.style.color = "var(--accent, #10b981)";
+    notice.style.fontWeight = "600";
+    notice.style.display = "none";
+
+    const chips = [];
+    KB_STARTER_TEMPLATES.forEach((tpl) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-secondary btn-sm";
+      btn.setAttribute("data-kb-starter", tpl.id);
+      btn.addEventListener("click", () => {
+        const data = currentLang === "bn" ? tpl.bn : tpl.en;
+        const idEl = document.getElementById("kb-id");
+        const titleEl = document.getElementById("kb-title");
+        const catEl = document.getElementById("kb-category");
+        const kwEl = document.getElementById("kb-keywords");
+        const contentEl = document.getElementById("kb-content");
+        const enabledEl = document.getElementById("kb-enabled");
+        if (idEl) idEl.value = "";
+        if (titleEl) titleEl.value = data.title;
+        if (catEl) catEl.value = data.category;
+        if (kwEl) kwEl.value = data.keywords;
+        if (contentEl) {
+          contentEl.value = data.content;
+          contentEl.focus();
+        }
+        if (enabledEl) enabledEl.checked = true;
+        notice.textContent = UI_COPY[currentLang].kbFilledNotice;
+        notice.style.display = "block";
+      });
+      btnRow.appendChild(btn);
+      chips.push({ btn, tpl });
+    });
+
+    function renderKbStarterCopy() {
+      const copy = UI_COPY[currentLang];
+      heading.textContent = copy.kbStarterTitle;
+      sub.textContent = copy.kbStarterSub;
+      chips.forEach(({ btn, tpl }) => {
+        btn.textContent = "+ " + (currentLang === "bn" ? tpl.labelBn : tpl.labelEn);
+      });
+      if (notice.style.display === "block") {
+        notice.textContent = copy.kbFilledNotice;
+      }
+    }
+
+    bar.appendChild(heading);
+    bar.appendChild(sub);
+    bar.appendChild(btnRow);
+    bar.appendChild(notice);
+    kbTab.insertBefore(bar, kbTab.firstChild);
+
+    renderKbStarterCopy();
+    langListeners.push(renderKbStarterCopy);
+  }
 
   /* --- Beginner-Friendly 1-Click Setup Troubleshooter & Plain-English Help --- */
   const BEGINNER_FAQS = [
@@ -201,7 +518,7 @@
     },
     {
       q: "How do I teach the AI my prices, address & services?",
-      a: "Go to Knowledge Base and add simple Question & Answer entries (or upload a CSV). The AI automatically reads those facts before replying.",
+      a: "Go to Knowledge Base and add simple Question & Answer entries (or use the 1-Click Starter Templates). The AI automatically reads those facts before replying.",
       cta: "Open Knowledge Base",
       tab: "kb",
     },
@@ -283,15 +600,12 @@
 
     const headText = document.createElement("div");
     const h3 = document.createElement("h3");
-    h3.textContent = "1-Click Setup Troubleshooter & Help";
     h3.style.margin = "0";
     h3.style.fontSize = "1.1rem";
     h3.style.fontWeight = "700";
 
     const sub = document.createElement("p");
     sub.className = "muted small";
-    sub.textContent =
-      "Automatically checks your AI, Knowledge Base, Channels & Inbox — and shows 1-click fixes in plain language.";
     sub.style.margin = "4px 0 0 0";
     headText.appendChild(h3);
     headText.appendChild(sub);
@@ -334,10 +648,18 @@
     issuesContainer.style.marginBottom = "16px";
 
     const faqHeader = document.createElement("div");
-    faqHeader.textContent = "Quick Answers for Beginners";
     faqHeader.style.fontWeight = "700";
     faqHeader.style.fontSize = "0.95rem";
     faqHeader.style.margin = "8px 0 10px 0";
+
+    function renderTroubleshooterCopy() {
+      const copy = UI_COPY[currentLang];
+      h3.textContent = copy.tsTitle;
+      sub.textContent = copy.tsSub;
+      faqHeader.textContent = copy.tsFaqHead;
+    }
+    renderTroubleshooterCopy();
+    langListeners.push(renderTroubleshooterCopy);
 
     const faqList = document.createElement("div");
     faqList.style.display = "flex";
@@ -501,41 +823,6 @@
     const overview = document.getElementById("tab-overview");
     if (!overview || document.getElementById("beginner-quickstart-card")) return;
 
-    const steps = [
-      {
-        id: "ai",
-        num: 1,
-        title: "Connect AI Brain",
-        desc: "Add your AI API key & pick a model so your assistant can write replies.",
-        cta: "Open AI Studio",
-        tab: "ai-studio",
-      },
-      {
-        id: "kb",
-        num: 2,
-        title: "Add Business Info",
-        desc: "Save your services, prices, address & FAQs in the Knowledge Base.",
-        cta: "Open Knowledge Base",
-        tab: "kb",
-      },
-      {
-        id: "channels",
-        num: 3,
-        title: "Connect Channels",
-        desc: "Link WhatsApp or Facebook Messenger to receive customer messages.",
-        cta: "Open Channels",
-        tab: "channels",
-      },
-      {
-        id: "inbox",
-        num: 4,
-        title: "Turn On & Watch Live",
-        desc: "Enable Master AI Auto-Reply and test or monitor chats in Live Inbox.",
-        cta: "Open Live Inbox",
-        tab: "inbox",
-      },
-    ];
-
     const card = document.createElement("section");
     card.id = "beginner-quickstart-card";
     card.className = "card";
@@ -560,14 +847,12 @@
     titleRow.style.gap = "10px";
 
     const title = document.createElement("h3");
-    title.textContent = "Quick Start Guide (4 Easy Steps)";
     title.style.margin = "0";
     title.style.fontSize = "1.05rem";
     title.style.fontWeight = "700";
 
     const progressBadge = document.createElement("span");
     progressBadge.id = "quickstart-progress-badge";
-    progressBadge.textContent = "Checking setup...";
     progressBadge.style.fontSize = "0.78rem";
     progressBadge.style.fontWeight = "600";
     progressBadge.style.padding = "3px 10px";
@@ -580,8 +865,6 @@
 
     const subtitle = document.createElement("p");
     subtitle.className = "muted small";
-    subtitle.textContent =
-      "New here? Follow these 4 simple steps to launch automatic AI replies — no coding or terminal needed.";
     subtitle.style.margin = "4px 0 0 0";
 
     titleWrap.appendChild(titleRow);
@@ -593,11 +876,16 @@
     actions.style.alignItems = "center";
     actions.style.gap = "8px";
 
+    const langBtn = document.createElement("button");
+    langBtn.type = "button";
+    langBtn.id = "quickstart-lang-btn";
+    langBtn.className = "btn btn-secondary btn-sm";
+    langBtn.addEventListener("click", toggleGuideLanguage);
+
     const helpBtn = document.createElement("button");
     helpBtn.type = "button";
     helpBtn.id = "troubleshooter-open-btn";
     helpBtn.className = "btn btn-primary btn-sm";
-    helpBtn.textContent = "Fix-It Troubleshooter";
     helpBtn.addEventListener("click", () => {
       if (openTroubleshooterFn) openTroubleshooterFn();
     });
@@ -605,13 +893,13 @@
     const checkBtn = document.createElement("button");
     checkBtn.type = "button";
     checkBtn.className = "btn btn-secondary btn-sm";
-    checkBtn.textContent = "Refresh Status";
 
     const toggleBtn = document.createElement("button");
     toggleBtn.type = "button";
     toggleBtn.id = "quickstart-toggle-btn";
     toggleBtn.className = "btn btn-secondary btn-sm";
 
+    actions.appendChild(langBtn);
     actions.appendChild(helpBtn);
     actions.appendChild(checkBtn);
     actions.appendChild(toggleBtn);
@@ -645,7 +933,7 @@
     grid.style.gap = "12px";
 
     const stepNodes = {};
-    steps.forEach((step) => {
+    UI_COPY.en.steps.forEach((step) => {
       const box = document.createElement("div");
       box.setAttribute("data-quickstart-step", step.id);
       box.style.display = "flex";
@@ -659,7 +947,6 @@
 
       const top = document.createElement("div");
       const pill = document.createElement("span");
-      pill.textContent = "Step " + step.num;
       pill.style.display = "inline-block";
       pill.style.fontSize = "0.72rem";
       pill.style.fontWeight = "700";
@@ -669,14 +956,12 @@
       pill.style.background = "rgba(148, 163, 184, 0.2)";
 
       const h4 = document.createElement("div");
-      h4.textContent = step.title;
       h4.style.fontWeight = "700";
       h4.style.fontSize = "0.95rem";
       h4.style.marginBottom = "4px";
 
       const p = document.createElement("div");
       p.className = "muted small";
-      p.textContent = step.desc;
       p.style.lineHeight = "1.45";
 
       top.appendChild(pill);
@@ -686,14 +971,13 @@
       const goBtn = document.createElement("button");
       goBtn.type = "button";
       goBtn.className = "btn btn-secondary btn-sm";
-      goBtn.textContent = step.cta;
       goBtn.style.alignSelf = "flex-start";
       goBtn.addEventListener("click", () => navigateToTab(step.tab));
 
       box.appendChild(top);
       box.appendChild(goBtn);
       grid.appendChild(box);
-      stepNodes[step.id] = { box, pill, num: step.num };
+      stepNodes[step.id] = { box, pill, h4, p, goBtn, num: step.num, done: false };
     });
 
     body.appendChild(barTrack);
@@ -702,25 +986,61 @@
     card.appendChild(body);
     overview.insertBefore(card, overview.firstChild);
 
+    let lastStatusLoaded = false;
+    let lastDoneCount = 0;
+
+    function renderQuickStartCopy() {
+      const copy = UI_COPY[currentLang];
+      title.textContent = copy.qsTitle;
+      subtitle.textContent = copy.qsSubtitle;
+      langBtn.textContent = copy.qsLangBtn;
+      helpBtn.textContent = copy.qsTroubleshoot;
+      checkBtn.textContent = copy.qsRefresh;
+      toggleBtn.textContent = body.style.display === "none" ? copy.qsShow : copy.qsHide;
+      copy.steps.forEach((step) => {
+        const node = stepNodes[step.id];
+        if (!node) return;
+        node.h4.textContent = step.title;
+        node.p.textContent = step.desc;
+        node.goBtn.textContent = step.cta;
+        node.pill.textContent = node.done ? copy.qsDoneLabel : copy.qsStepPrefix + node.num;
+      });
+      if (!lastStatusLoaded) {
+        progressBadge.textContent = copy.qsChecking;
+      } else if (lastDoneCount === copy.steps.length) {
+        progressBadge.textContent = copy.qsAllReady;
+      } else {
+        progressBadge.textContent =
+          currentLang === "bn"
+            ? `${lastDoneCount} / ${copy.steps.length} ধাপ সম্পন্ন`
+            : `${lastDoneCount} / ${copy.steps.length} Steps Done`;
+      }
+    }
+
     function setCollapsed(collapsed) {
       body.style.display = collapsed ? "none" : "block";
-      toggleBtn.textContent = collapsed ? "Show Guide" : "Hide Guide";
+      toggleBtn.textContent = collapsed ? UI_COPY[currentLang].qsShow : UI_COPY[currentLang].qsHide;
       saveQuickStartCollapsed(collapsed);
     }
 
     setCollapsed(readQuickStartCollapsed());
+    renderQuickStartCopy();
+    langListeners.push(renderQuickStartCopy);
+
     toggleBtn.addEventListener("click", () => {
       setCollapsed(body.style.display !== "none");
     });
 
     async function refreshStatus() {
+      const copy = UI_COPY[currentLang];
       const [settings, kb, stats] = await Promise.all([
         safeFetchJson("/api/settings"),
         safeFetchJson("/api/kb"),
         safeFetchJson("/api/stats"),
       ]);
       if (!settings && !kb && !stats) {
-        progressBadge.textContent = "Sign in to track progress";
+        lastStatusLoaded = false;
+        progressBadge.textContent = copy.qsSignIn;
         return;
       }
       const s = settings || {};
@@ -746,7 +1066,8 @@
         const isDone = Boolean(statusMap[key]);
         if (isDone) doneCount += 1;
         const node = stepNodes[key];
-        node.pill.textContent = isDone ? "Done" : "Step " + node.num;
+        node.done = isDone;
+        node.pill.textContent = isDone ? UI_COPY[currentLang].qsDoneLabel : UI_COPY[currentLang].qsStepPrefix + node.num;
         node.pill.style.background = isDone ? "rgba(16, 185, 129, 0.18)" : "rgba(148, 163, 184, 0.2)";
         node.pill.style.color = isDone ? "var(--accent, #10b981)" : "inherit";
         node.box.style.borderColor = isDone
@@ -754,10 +1075,11 @@
           : "var(--border, rgba(148,163,184,0.28))";
       });
 
-      const pct = Math.round((doneCount / steps.length) * 100);
+      lastStatusLoaded = true;
+      lastDoneCount = doneCount;
+      const pct = Math.round((doneCount / UI_COPY.en.steps.length) * 100);
       barFill.style.width = pct + "%";
-      progressBadge.textContent =
-        doneCount === steps.length ? "All 4 Steps Ready!" : `${doneCount} / ${steps.length} Steps Done`;
+      renderQuickStartCopy();
     }
 
     quickStartRefreshFn = refreshStatus;
@@ -825,6 +1147,12 @@
         run: () => {
           if (quickStartExpandFn) quickStartExpandFn();
         },
+      },
+      {
+        id: "action:lang",
+        label: "Switch Guide Language (বাংলা / English)",
+        group: "Help",
+        run: toggleGuideLanguage,
       },
       {
         id: "action:theme",
@@ -990,6 +1318,7 @@
     initMobileBottomNav();
     initBeginnerTroubleshooter();
     initBeginnerQuickStart();
+    initKbStarterTemplates();
     initCommandPalette();
   }
 
