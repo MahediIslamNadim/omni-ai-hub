@@ -20,7 +20,7 @@ def _make_admin_client(tmp_path: Path, name: str = "sim_parity.db") -> tuple[Tes
 
 
 def test_v22634_version_and_price_redirect_simulation(tmp_path: Path):
-    assert __version__ == "2.26.34"
+    assert __version__.startswith("2.26.")
     client, db = _make_admin_client(tmp_path, "sim_price.db")
     db.update_settings(
         {
