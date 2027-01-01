@@ -1,5 +1,5 @@
 /* ==========================================================================
-   OmniAI Hub v2.26.28 — Theme Engine, Brand Logo, Bilingual Beginner Guide
+   OmniAI Hub v2.26.29 — Theme Engine, Brand Logo, Bilingual Beginner Guide
    (EN / বাংলা), 1-Click Setup Troubleshooter, KB Starter Templates,
    AI Studio Persona Presets, Channel Setup Chooser, Inbox Starter Replies
    & Command Palette (Ctrl+K)
@@ -103,6 +103,10 @@
         "Test how your AI answers using your real Knowledge Base & System Prompt. Click any sample question below to try it out.",
       mcCheckBtn: "Run Model Health Check",
       mcSampleLabel: "1-Click Test Questions:",
+      leadsTitle: "Orders & Leads Quick Guide",
+      leadsSub:
+        "AI automatically saves customer names, phone numbers, and booking details from chats here. Use the 1-click filters below to see who needs a call.",
+      leadsExportBtn: "Download Excel / CSV",
       tsTitle: "1-Click Setup Troubleshooter & Help",
       tsSub:
         "Automatically checks your AI, Knowledge Base, Channels & Inbox — and shows 1-click fixes in plain language.",
@@ -182,6 +186,10 @@
         "আপনার আসল Knowledge Base ও System Prompt দিয়ে AI কেমন উত্তর দেয় তা নিরাপদে পরীক্ষা করুন। নিচের যেকোনো নমুনা প্রশ্নে ক্লিক করুন।",
       mcCheckBtn: "সব মডেল চেক করুন",
       mcSampleLabel: "১-ক্লিক টেস্ট প্রশ্ন:",
+      leadsTitle: "অর্ডার ও লিডস কুইক গাইড",
+      leadsSub:
+        "WhatsApp বা Messenger চ্যাট থেকে কাস্টমারের নাম, ফোন ও সিরিয়াল/অর্ডার তথ্য AI এখানে অটো সেভ করে। নিচের ১-ক্লিক ফিল্টার দিয়ে দ্রুত তালিকা দেখুন।",
+      leadsExportBtn: "Excel / CSV ডাউনলোড",
       tsTitle: "১-ক্লিক সেটআপ ট্রাবলশুটার ও হেল্প",
       tsSub:
         "আপনার AI, Knowledge Base, Channels ও Inbox অটো চেক করে সহজ ভাষায় সমাধান দেখায়।",
@@ -382,6 +390,105 @@
 
   function toggleGuideLanguage() {
     setGuideLanguage(currentLang === "bn" ? "en" : "bn");
+  }
+
+  /* --- Beginner-Friendly Orders & Leads Quick-Guide & 1-Click Filters (#tab-leads) --- */
+  const LEADS_QUICK_FILTERS = [
+    { id: "all", labelEn: "All", labelBn: "সবগুলো", type: "", status: "" },
+    { id: "new", labelEn: "New (Needs Call)", labelBn: "নতুন (কল বাকি)", type: "", status: "new" },
+    { id: "appointment", labelEn: "Appointments / Serials", labelBn: "সিরিয়াল / বুকিং", type: "appointment", status: "" },
+    { id: "order", labelEn: "Orders", labelBn: "অর্ডার", type: "order", status: "" },
+  ];
+
+  function initLeadsBeginnerHelpers() {
+    const leadsTab = document.getElementById("tab-leads");
+    if (!leadsTab || document.getElementById("leads-beginner-bar")) return;
+
+    const bar = document.createElement("div");
+    bar.id = "leads-beginner-bar";
+    bar.className = "card";
+    bar.style.marginBottom = "12px";
+    bar.style.padding = "12px 16px";
+    bar.style.borderRadius = "12px";
+    bar.style.border = "1px solid var(--border, rgba(16,185,129,0.28))";
+
+    const topRow = document.createElement("div");
+    topRow.style.display = "flex";
+    topRow.style.flexWrap = "wrap";
+    topRow.style.alignItems = "center";
+    topRow.style.justifyContent = "space-between";
+    topRow.style.gap = "10px";
+
+    const textWrap = document.createElement("div");
+    textWrap.style.flex = "1 1 320px";
+
+    const headingEl = document.createElement("div");
+    headingEl.style.fontWeight = "700";
+    headingEl.style.fontSize = "0.95rem";
+
+    const subEl = document.createElement("p");
+    subEl.className = "muted small";
+    subEl.style.margin = "4px 0 0 0";
+
+    textWrap.appendChild(headingEl);
+    textWrap.appendChild(subEl);
+
+    const exportBtn = document.createElement("button");
+    exportBtn.type = "button";
+    exportBtn.id = "leads-quick-export-btn";
+    exportBtn.className = "btn btn-secondary btn-sm";
+    exportBtn.addEventListener("click", () => {
+      const origExport = document.getElementById("export-leads-csv-btn");
+      if (origExport) origExport.click();
+    });
+
+    topRow.appendChild(textWrap);
+    topRow.appendChild(exportBtn);
+
+    const chipRow = document.createElement("div");
+    chipRow.style.display = "flex";
+    chipRow.style.flexWrap = "wrap";
+    chipRow.style.gap = "8px";
+    chipRow.style.marginTop = "10px";
+
+    const filterBtns = [];
+    LEADS_QUICK_FILTERS.forEach((flt) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-secondary btn-sm";
+      btn.setAttribute("data-leads-quick-filter", flt.id);
+      btn.addEventListener("click", () => {
+        const typeEl = document.getElementById("leads-type-filter");
+        const statusEl = document.getElementById("leads-status-filter");
+        if (typeEl) {
+          typeEl.value = flt.type;
+          typeEl.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+        if (statusEl) {
+          statusEl.value = flt.status;
+          statusEl.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+      });
+      chipRow.appendChild(btn);
+      filterBtns.push({ btn, flt });
+    });
+
+    function renderLeadsHelperCopy() {
+      const copy = UI_COPY[currentLang];
+      headingEl.textContent = copy.leadsTitle;
+      subEl.textContent = copy.leadsSub;
+      exportBtn.textContent = copy.leadsExportBtn;
+      filterBtns.forEach(({ btn, flt }) => {
+        btn.textContent = currentLang === "bn" ? flt.labelBn : flt.labelEn;
+      });
+    }
+
+    bar.appendChild(topRow);
+    bar.appendChild(chipRow);
+    leadsTab.insertBefore(bar, leadsTab.firstChild);
+
+    renderLeadsHelperCopy();
+    langListeners.push(renderLeadsHelperCopy);
   }
 
   /* --- Beginner-Friendly AI Test Lab Helper & 1-Click Sample Prompts (#tab-model-chat) --- */
@@ -2039,6 +2146,7 @@
     initBeginnerQuickStart();
     initInboxBeginnerHelpers();
     initModelChatBeginnerPrompts();
+    initLeadsBeginnerHelpers();
     initAiStudioPresets();
     initKbStarterTemplates();
     initChannelsBeginnerGuide();
