@@ -109,6 +109,9 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "auto_resume_enabled": "true",
     "auto_resume_minutes": "30",
     "reply_language": "auto",
+    "price_call_redirect_enabled": "false",
+    "price_call_redirect_phone": "",
+    "price_call_redirect_message": "",
 }
 
 VALID_USER_ROLES = {"admin", "agent"}
