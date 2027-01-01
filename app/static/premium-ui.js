@@ -1,5 +1,5 @@
 /* ==========================================================================
-   OmniAI Hub v2.26.33 — Theme Engine, Brand Logo, Bilingual Beginner Guide
+   OmniAI Hub v2.26.34 — Theme Engine, Brand Logo, Bilingual Beginner Guide
    (EN / বাংলা), 1-Click Setup Troubleshooter, KB Starter Templates,
    AI Studio Persona Presets, Channel Setup Chooser, Inbox Starter Replies
    & Command Palette (Ctrl+K)
@@ -135,6 +135,8 @@
       priceRedirectPhoneLabel: "Hotline / Call Number(s) (e.g. 01743-945926)",
       priceRedirectMsgLabel: "Custom Direct-Call Message (optional, use {phone})",
       priceRedirectSampleBtn: "Fill Sample Bengali Reply",
+      simFirstSmsLabel: "Simulate as New Customer (1st SMS — tests Auto Welcome Message)",
+      simQuickLabel: "1-Click Quick Scenarios:",
       tsTitle: "1-Click Setup Troubleshooter & Help",
       tsSub:
         "Automatically checks your AI, Knowledge Base, Channels & Inbox — and shows 1-click fixes in plain language.",
@@ -246,6 +248,8 @@
       priceRedirectPhoneLabel: "সরাসরি কল / হটলাইন নম্বর (যেমন: 01743-945926)",
       priceRedirectMsgLabel: "কাস্টম মেসেজ (ঐচ্ছিক, নম্বরের জায়গায় {phone} লিখুন)",
       priceRedirectSampleBtn: "নমুনা বাংলা মেসেজ বসান",
+      simFirstSmsLabel: "নতুন কাস্টমারের ১ম মেসেজ হিসেবে টেস্ট করুন (Auto Welcome টেস্ট)",
+      simQuickLabel: "১-ক্লিক টেস্ট সিনারিও:",
       tsTitle: "১-ক্লিক সেটআপ ট্রাবলশুটার ও হেল্প",
       tsSub:
         "আপনার AI, Knowledge Base, Channels ও Inbox অটো চেক করে সহজ ভাষায় সমাধান দেখায়।",
@@ -872,6 +876,124 @@
         msgArea.value = s.price_call_redirect_message;
       }
     });
+  }
+
+
+  /* --- 1-Click Message Simulator Quick Scenarios & First-SMS Toggle (#test-llm-form) --- */
+  const SIM_QUICK_SCENARIOS = [
+    {
+      id: "price",
+      labelEn: "Ask Price (Direct Call)",
+      labelBn: "দাম কত? (সরাসরি কল)",
+      textEn: "How much is the fee?",
+      textBn: "ভাই টাকা কত লাগবে?",
+      firstSms: false,
+    },
+    {
+      id: "mixed",
+      labelEn: "Address + Price",
+      labelBn: "ঠিকানা ও খরচ কত?",
+      textEn: "Where is your address and what is the cost?",
+      textBn: "আপনাদের ঠিকানা কোথায় আর খরচ কত?",
+      firstSms: false,
+    },
+    {
+      id: "welcome",
+      labelEn: "New Customer (1st SMS)",
+      labelBn: "নতুন কাস্টমার (১ম SMS)",
+      textEn: "Hello, I want details.",
+      textBn: "আসসালামু আলাইকুম, বিস্তারিত জানতে চাই।",
+      firstSms: true,
+    },
+    {
+      id: "handoff",
+      labelEn: "Human Handoff",
+      labelBn: "মানুষের সাথে কথা",
+      textEn: "I want to talk to a real human agent now.",
+      textBn: "আমি সরাসরি আপনাদের অফিসের মানুষের সাথে কথা বলতে চাই।",
+      firstSms: false,
+    },
+  ];
+
+  function initSimulatorQuickTests() {
+    const simForm = document.getElementById("test-llm-form");
+    const simInput = document.getElementById("test-llm-input");
+    if (!simForm || !simInput || document.getElementById("simulator-quick-tests")) return;
+
+    const wrap = document.createElement("div");
+    wrap.id = "simulator-quick-tests";
+    wrap.style.margin = "8px 0 12px 0";
+    wrap.style.display = "flex";
+    wrap.style.flexDirection = "column";
+    wrap.style.gap = "8px";
+
+    const checkRow = document.createElement("label");
+    checkRow.style.display = "flex";
+    checkRow.style.alignItems = "center";
+    checkRow.style.gap = "8px";
+    checkRow.style.fontSize = "0.85rem";
+    checkRow.style.cursor = "pointer";
+
+    const firstCheck = document.createElement("input");
+    firstCheck.type = "checkbox";
+    firstCheck.id = "simulate-first-sms-checkbox";
+    firstCheck.style.width = "auto";
+    firstCheck.style.margin = "0";
+
+    const checkSpan = document.createElement("span");
+    checkSpan.className = "muted";
+    checkRow.appendChild(firstCheck);
+    checkRow.appendChild(checkSpan);
+
+    const chipRow = document.createElement("div");
+    chipRow.style.display = "flex";
+    chipRow.style.flexWrap = "wrap";
+    chipRow.style.alignItems = "center";
+    chipRow.style.gap = "6px";
+
+    const chipLabel = document.createElement("span");
+    chipLabel.className = "muted small";
+    chipLabel.style.fontWeight = "600";
+    chipRow.appendChild(chipLabel);
+
+    const chipBtns = [];
+    SIM_QUICK_SCENARIOS.forEach((sc) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-secondary btn-sm";
+      btn.setAttribute("data-sim-scenario", sc.id);
+      btn.style.fontSize = "0.76rem";
+      btn.style.padding = "3px 9px";
+      btn.addEventListener("click", () => {
+        simInput.value = currentLang === "bn" ? sc.textBn : sc.textEn;
+        firstCheck.checked = Boolean(sc.firstSms);
+        simInput.focus();
+      });
+      chipRow.appendChild(btn);
+      chipBtns.push({ btn, sc });
+    });
+
+    wrap.appendChild(checkRow);
+    wrap.appendChild(chipRow);
+
+    const actionsRow = simForm.querySelector(".sim-actions");
+    if (actionsRow && actionsRow.parentNode === simForm) {
+      simForm.insertBefore(wrap, actionsRow);
+    } else {
+      simForm.appendChild(wrap);
+    }
+
+    function renderSimQuickCopy() {
+      const copy = UI_COPY[currentLang];
+      checkSpan.textContent = copy.simFirstSmsLabel;
+      chipLabel.textContent = copy.simQuickLabel;
+      chipBtns.forEach(({ btn, sc }) => {
+        btn.textContent = currentLang === "bn" ? sc.labelBn : sc.labelEn;
+      });
+    }
+
+    renderSimQuickCopy();
+    langListeners.push(renderSimQuickCopy);
   }
 
   /* --- Beginner-Friendly Orders & Leads Quick-Guide & 1-Click Filters (#tab-leads) --- */
@@ -2634,6 +2756,7 @@
     initAutoResumeSection();
     initReplyLanguageSection();
     initPriceCallRedirectSection();
+    initSimulatorQuickTests();
     initKbStarterTemplates();
     initChannelsBeginnerGuide();
     initCommandPalette();
