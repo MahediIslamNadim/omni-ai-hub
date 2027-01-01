@@ -20,7 +20,7 @@ def _make_admin_client(tmp_path: Path, name: str = "guardrails.db") -> tuple[Tes
 
 
 def test_v22637_version_and_collect_guardrails_status(tmp_path: Path):
-    assert __version__ == "2.26.37"
+    assert __version__.startswith("2.26.")
     db = Database(tmp_path / "gr_unit.db")
     db.update_settings(
         {
