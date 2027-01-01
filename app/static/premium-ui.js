@@ -1,7 +1,8 @@
 /* ==========================================================================
-   OmniAI Hub v2.26.26 — Theme Engine, Brand Logo, Bilingual Beginner Guide
+   OmniAI Hub v2.26.27 — Theme Engine, Brand Logo, Bilingual Beginner Guide
    (EN / বাংলা), 1-Click Setup Troubleshooter, KB Starter Templates,
-   AI Studio Persona Presets, Channel Setup Chooser & Command Palette (Ctrl+K)
+   AI Studio Persona Presets, Channel Setup Chooser, Inbox Starter Replies
+   & Command Palette (Ctrl+K)
    Zero External Dependencies, Strict CSP 'self' Compatible
    ========================================================================== */
 (function () {
@@ -12,6 +13,7 @@
   const QUICKSTART_COLLAPSED_KEY = "omni_quickstart_collapsed";
   const UI_LANG_KEY = "omni_ui_lang";
   const AI_SIMPLE_MODE_KEY = "omni_ai_simple_mode";
+  const INBOX_TIP_DISMISSED_KEY = "omni_inbox_tip_dismissed";
   const VALID_ACCENTS = ["emerald", "ocean", "indigo", "graphite"];
 
   function resolveInitialLang() {
@@ -91,6 +93,11 @@
         "Not sure where to start? Pick a channel below to jump straight to its settings with simple 3-step instructions.",
       chCopyWebhook: "Copy Webhook URL",
       chCopied: "Webhook URL copied!",
+      inboxTipTitle: "Live Inbox Tip:",
+      inboxTipText:
+        "Pick any customer on the left to read their chat. Click Pause AI (Take Over) anytime to reply yourself, or use the 1-Click Starter Replies below.",
+      inboxTipHide: "Got it",
+      inboxStarterLabel: "1-Click Starter Replies:",
       tsTitle: "1-Click Setup Troubleshooter & Help",
       tsSub:
         "Automatically checks your AI, Knowledge Base, Channels & Inbox — and shows 1-click fixes in plain language.",
@@ -160,6 +167,11 @@
         "কোথা থেকে শুরু করবেন বুঝতে পারছেন না? নিচের যেকোনো চ্যানেলে ক্লিক করলে সহজ ৩-ধাপের গাইড ও সরাসরি সেটিংস খুলে যাবে।",
       chCopyWebhook: "Webhook URL কপি করুন",
       chCopied: "Webhook URL কপি হয়েছে!",
+      inboxTipTitle: "ইনবক্স টিপস:",
+      inboxTipText:
+        "বাম পাশ থেকে যেকোনো কাস্টমার সিলেক্ট করে চ্যাট দেখুন। নিজে রিপ্লাই দিতে Pause AI বাটনে ক্লিক করুন অথবা নিচের ১-ক্লিক স্টার্টার রিপ্লাই ব্যবহার করুন।",
+      inboxTipHide: "বুঝেছি",
+      inboxStarterLabel: "১-ক্লিক স্টার্টার রিপ্লাই:",
       tsTitle: "১-ক্লিক সেটআপ ট্রাবলশুটার ও হেল্প",
       tsSub:
         "আপনার AI, Knowledge Base, Channels ও Inbox অটো চেক করে সহজ ভাষায় সমাধান দেখায়।",
@@ -360,6 +372,152 @@
 
   function toggleGuideLanguage() {
     setGuideLanguage(currentLang === "bn" ? "en" : "bn");
+  }
+
+  /* --- Beginner-Friendly Live Inbox Banner & 1-Click Starter Replies --- */
+  const INBOX_STARTER_REPLIES = [
+    {
+      id: "greet",
+      labelEn: "Greeting",
+      labelBn: "সালাম / স্বাগতম",
+      textEn: "Hello! Thank you for messaging us. How can we help you today?",
+      textBn: "আসসালামু আলাইকুম! মেসেজ করার জন্য ধন্যবাদ। কীভাবে আপনাকে সাহায্য করতে পারি?",
+    },
+    {
+      id: "ask-booking",
+      labelEn: "Ask Booking Details",
+      labelBn: "সিরিয়ালের তথ্য নিন",
+      textEn: "To confirm your appointment/booking, please share your name, phone number, and preferred date.",
+      textBn: "সিরিয়াল বা বুকিং কনফার্ম করতে অনুগ্রহ করে আপনার নাম, মোবাইল নম্বর ও পছন্দের তারিখ জানান।",
+    },
+    {
+      id: "confirm",
+      labelEn: "Confirm Received",
+      labelBn: "কনফার্ম মেসেজ",
+      textEn: "Thank you! We received your details and our team will confirm shortly.",
+      textBn: "ধন্যবাদ! আপনার তথ্য পেয়েছি। আমাদের টিম দ্রুত আপনার বুকিং কনফার্ম করে জানাবে।",
+    },
+    {
+      id: "call-us",
+      labelEn: "Invite Direct Call",
+      labelBn: "সরাসরি কল",
+      textEn: "For urgent assistance or detailed guidance, please call our office number directly.",
+      textBn: "জরুরি প্রয়োজনে বা বিস্তারিত জানতে অনুগ্রহ করে আমাদের অফিস নম্বরে সরাসরি কল করুন।",
+    },
+  ];
+
+  function readInboxTipDismissed() {
+    try {
+      return window.localStorage.getItem(INBOX_TIP_DISMISSED_KEY) === "true";
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function initInboxBeginnerHelpers() {
+    const inboxTab = document.getElementById("tab-inbox");
+    if (!inboxTab) return;
+
+    let tipTitleEl = null;
+    let tipBodyEl = null;
+    let tipHideBtn = null;
+
+    if (!document.getElementById("inbox-beginner-banner") && !readInboxTipDismissed()) {
+      const banner = document.createElement("div");
+      banner.id = "inbox-beginner-banner";
+      banner.className = "card";
+      banner.style.display = "flex";
+      banner.style.flexWrap = "wrap";
+      banner.style.alignItems = "center";
+      banner.style.justifyContent = "space-between";
+      banner.style.gap = "10px";
+      banner.style.marginBottom = "12px";
+      banner.style.padding = "10px 14px";
+      banner.style.borderRadius = "12px";
+      banner.style.border = "1px solid var(--border, rgba(16,185,129,0.28))";
+
+      const textWrap = document.createElement("div");
+      textWrap.className = "small";
+      textWrap.style.flex = "1 1 320px";
+
+      tipTitleEl = document.createElement("strong");
+      tipTitleEl.style.marginRight = "6px";
+      tipBodyEl = document.createElement("span");
+      tipBodyEl.className = "muted";
+
+      textWrap.appendChild(tipTitleEl);
+      textWrap.appendChild(tipBodyEl);
+
+      tipHideBtn = document.createElement("button");
+      tipHideBtn.type = "button";
+      tipHideBtn.id = "inbox-tip-dismiss-btn";
+      tipHideBtn.className = "btn btn-secondary btn-sm";
+      tipHideBtn.addEventListener("click", () => {
+        banner.style.display = "none";
+        try {
+          window.localStorage.setItem(INBOX_TIP_DISMISSED_KEY, "true");
+        } catch (_) {
+          /* ignore */
+        }
+      });
+
+      banner.appendChild(textWrap);
+      banner.appendChild(tipHideBtn);
+      inboxTab.insertBefore(banner, inboxTab.firstChild);
+    }
+
+    const replyForm = document.getElementById("manual-reply-form");
+    const replyInput = document.getElementById("manual-reply-input");
+    let starterLabelEl = null;
+    const starterBtns = [];
+
+    if (replyForm && replyForm.parentNode && !document.getElementById("inbox-starter-replies")) {
+      const strip = document.createElement("div");
+      strip.id = "inbox-starter-replies";
+      strip.style.display = "flex";
+      strip.style.flexWrap = "wrap";
+      strip.style.alignItems = "center";
+      strip.style.gap = "6px";
+      strip.style.padding = "8px 12px 2px 12px";
+
+      starterLabelEl = document.createElement("span");
+      starterLabelEl.className = "muted small";
+      starterLabelEl.style.fontWeight = "600";
+      strip.appendChild(starterLabelEl);
+
+      INBOX_STARTER_REPLIES.forEach((item) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn btn-secondary btn-sm";
+        btn.setAttribute("data-inbox-starter", item.id);
+        btn.style.fontSize = "0.76rem";
+        btn.style.padding = "3px 9px";
+        btn.addEventListener("click", () => {
+          if (replyInput) {
+            replyInput.value = currentLang === "bn" ? item.textBn : item.textEn;
+            replyInput.focus();
+          }
+        });
+        strip.appendChild(btn);
+        starterBtns.push({ btn, item });
+      });
+
+      replyForm.parentNode.insertBefore(strip, replyForm);
+    }
+
+    function renderInboxHelperCopy() {
+      const copy = UI_COPY[currentLang];
+      if (tipTitleEl) tipTitleEl.textContent = copy.inboxTipTitle;
+      if (tipBodyEl) tipBodyEl.textContent = copy.inboxTipText;
+      if (tipHideBtn) tipHideBtn.textContent = copy.inboxTipHide;
+      if (starterLabelEl) starterLabelEl.textContent = copy.inboxStarterLabel;
+      starterBtns.forEach(({ btn, item }) => {
+        btn.textContent = currentLang === "bn" ? item.labelBn : item.labelEn;
+      });
+    }
+
+    renderInboxHelperCopy();
+    langListeners.push(renderInboxHelperCopy);
   }
 
   /* --- Beginner-Friendly Channel Setup Chooser (#tab-channels) --- */
@@ -1733,6 +1891,7 @@
     initMobileBottomNav();
     initBeginnerTroubleshooter();
     initBeginnerQuickStart();
+    initInboxBeginnerHelpers();
     initAiStudioPresets();
     initKbStarterTemplates();
     initChannelsBeginnerGuide();
