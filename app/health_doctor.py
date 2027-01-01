@@ -16,7 +16,7 @@ import httpx
 
 from app import __version__
 from app.config import BASE_DIR, COOKIE_SECURE, SECRET_FILE
-from app import backup_manager, db_maintenance, handoff, kb_auditor, lead_sla_audit, llm_telemetry, log_shield, model_registry, prompt_shield, quota_guard, reply_cache, reply_guardrail, security, vps_hardening, webhook_telemetry
+from app import auth_audit, backup_manager, db_maintenance, handoff, kb_auditor, lead_sla_audit, llm_telemetry, log_shield, model_registry, prompt_shield, quota_guard, reply_cache, reply_guardrail, security, vps_hardening, webhook_telemetry
 from app.database import Database, utc_now
 
 
@@ -468,6 +468,31 @@ def run_production_doctor(
                 "warn",
                 f"Unable to audit VPS file permissions ({type(exc).__name__}).",
                 "Run 'venv/bin/python scripts/vps_harden.py --audit-only' on the VPS.",
+            )
+        )
+
+    try:
+        rbac_audit = auth_audit.audit_rbac_and_sessions(db)
+        rbac_fix_hint = rbac_audit["recommendations"][0] if rbac_audit["recommendations"] else ""
+        checks.append(
+            _check(
+                "rbac_session_hygiene",
+                "security",
+                "RBAC Staff Accounts & Session Hygiene",
+                rbac_audit["status"],
+                rbac_audit["summary"],
+                rbac_fix_hint,
+            )
+        )
+    except Exception as exc:
+        checks.append(
+            _check(
+                "rbac_session_hygiene",
+                "security",
+                "RBAC Staff Accounts & Session Hygiene",
+                "warn",
+                f"Unable to audit RBAC accounts & sessions ({type(exc).__name__}).",
+                "Run 'venv/bin/python scripts/vps_auth_audit.py' on the VPS.",
             )
         )
 
