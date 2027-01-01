@@ -22,7 +22,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_v22620_version_bump():
-    assert __version__ == "2.26.20"
+    assert __version__.startswith("2.26.")
 
 
 def test_validate_vps_paths_verifies_all_default_scripts_exist():

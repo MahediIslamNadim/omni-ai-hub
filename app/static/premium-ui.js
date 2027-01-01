@@ -1,5 +1,5 @@
 /* ==========================================================================
-   OmniAI Hub v2.11.0 — Theme Engine & Instant Command Palette (Ctrl+K / Cmd+K)
+   OmniAI Hub v2.26.21 — Theme Engine, Brand Logo & Command Palette (Ctrl+K)
    Zero External Dependencies, Strict CSP 'self' Compatible
    ========================================================================== */
 (function () {
@@ -8,6 +8,39 @@
   const THEME_KEY = "omni_ui_theme";
   const ACCENT_KEY = "omni_ui_accent";
   const VALID_ACCENTS = ["emerald", "ocean", "indigo", "graphite"];
+
+  function initBrandLogo() {
+    if (!document.querySelector('link[rel="icon"]')) {
+      const fav = document.createElement("link");
+      fav.rel = "icon";
+      fav.type = "image/svg+xml";
+      fav.href = "/static/favicon.svg";
+      document.head.appendChild(fav);
+    }
+    if (!document.querySelector('link[rel="apple-touch-icon"]')) {
+      const apple = document.createElement("link");
+      apple.rel = "apple-touch-icon";
+      apple.href = "/static/logo.svg";
+      document.head.appendChild(apple);
+    }
+    document.querySelectorAll(".brand-badge").forEach((badge) => {
+      if (badge.querySelector("img.brand-logo-img")) return;
+      badge.textContent = "";
+      badge.style.padding = "0";
+      badge.style.overflow = "hidden";
+      badge.style.background = "transparent";
+      const img = document.createElement("img");
+      img.src = "/static/logo.svg";
+      img.alt = "OmniAI Hub Logo";
+      img.className = "brand-logo-img";
+      img.style.width = "100%";
+      img.style.height = "100%";
+      img.style.display = "block";
+      img.style.objectFit = "cover";
+      img.style.borderRadius = "inherit";
+      badge.appendChild(img);
+    });
+  }
 
   function resolveInitialTheme() {
     try {
@@ -271,6 +304,7 @@
   }
 
   function boot() {
+    initBrandLogo();
     applyTheme(resolveInitialTheme());
     applyAccent(resolveInitialAccent());
     const themeBtn = document.getElementById("theme-toggle-btn");

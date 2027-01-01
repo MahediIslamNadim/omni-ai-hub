@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="OmniAI Hub Logo">
+  <defs>
+    <linearGradient id="omni-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#042f2e" />
+      <stop offset="48%" stop-color="#059669" />
+      <stop offset="100%" stop-color="#14b8a6" />
+    </linearGradient>
+    <radialGradient id="omni-glow" cx="28%" cy="22%" r="68%">
+      <stop offset="0%" stop-color="#5eead4" stop-opacity="0.45" />
+      <stop offset="100%" stop-color="#059669" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="omni-spark" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#ccfbf1" />
+    </linearGradient>
+    <linearGradient id="omni-ring" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.96" />
+      <stop offset="100%" stop-color="#99f6e4" stop-opacity="0.88" />
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded Squircle App Icon Base -->
+  <rect x="16" y="16" width="480" height="480" rx="116" fill="url(#omni-bg)" />
+  <rect x="16" y="16" width="480" height="480" rx="116" fill="url(#omni-glow)" />
+  <rect x="22" y="22" width="468" height="468" rx="110" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="4" />
+
+  <!-- Omnichannel Unified Chat Bubble Silhouette -->
+  <path
+    d="M256 106C167.6 106 96 172.3 96 254c0 33.4 12 64.2 32.3 89L108 404l67.4-21.5c24.4 12.4 51.8 19.5 80.6 19.5 88.4 0 160-66.3 160-148S344.4 106 256 106Z"
+    fill="#ffffff"
+    fill-opacity="0.12"
+    stroke="url(#omni-ring)"
+    stroke-width="20"
+    stroke-linejoin="round"
+  />
+
+  <!-- Orbiting Omnichannel Connection Arcs -->
+  <circle cx="152" cy="198" r="14" fill="#99f6e4" />
+  <circle cx="364" cy="306" r="14" fill="#ffffff" />
+  <path
+    d="M164 205 L224 238 M352 299 L288 266"
+    stroke="#ccfbf1"
+    stroke-width="8"
+    stroke-linecap="round"
+    stroke-opacity="0.72"
+  />
+
+  <!-- Central 4-Point AI Neural Core Spark -->
+  <path
+    d="M256 164
+       C261 215, 293 247, 344 252
+       C293 257, 261 289, 256 340
+       C251 289, 219 257, 168 252
+       C219 247, 251 215, 256 164 Z"
+    fill="url(#omni-spark)"
+  />
+
+  <!-- Secondary Accent Spark -->
+  <path
+    d="M346 156
+       C348 172, 358 182, 374 184
+       C358 186, 348 196, 346 212
+       C344 196, 334 186, 318 184
+       C334 182, 344 172, 346 156 Z"
+    fill="#99f6e4"
+  />
+</svg>
