@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from . import kb_retriever, prompt_shield, quota_guard, reply_cache, security
+from . import kb_retriever, price_redirect, prompt_shield, quota_guard, reply_cache, security
 from .model_registry import llm_circuit_breaker
 
 logger = logging.getLogger("omni_ai_hub.llm")
@@ -86,6 +86,7 @@ def build_system_prompt(
     business_name: str,
     relevant_kb: list[dict[str, Any]],
     reply_language: str = "auto",
+    price_call_directive: str = "",
 ) -> str:
     sections = [
         f"Business Name: {business_name}",
@@ -94,6 +95,8 @@ def build_system_prompt(
     lang_directive = build_reply_language_directive(reply_language)
     if lang_directive:
         sections.append(lang_directive)
+    if price_call_directive:
+        sections.append(price_call_directive)
     if relevant_kb:
         kb_lines = ["\n### Verified Business Knowledge Base (Use these facts strictly):"]
         for item in relevant_kb:
@@ -740,6 +743,7 @@ async def generate_ai_reply(
             settings.get("business_name", "Business"),
             relevant_kb,
             reply_language=settings.get("reply_language", "auto"),
+            price_call_directive=price_redirect.build_price_call_directive(settings),
         )
         messages = _build_messages(
             system_text=system_text,

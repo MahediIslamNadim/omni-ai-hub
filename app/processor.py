@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
-from app import abuse_guard, adaptive_memory, business_hours, clinic_schedule_guard, contact_profile, context_memory, etiquette, followup_engine, handoff, inbound_hooks, lead_extractor, llm_client, media_replies, message_formatter, meta_client, reply_guardrail, telegram_client
+from app import abuse_guard, adaptive_memory, business_hours, clinic_schedule_guard, contact_profile, context_memory, etiquette, followup_engine, handoff, inbound_hooks, lead_extractor, llm_client, media_replies, message_formatter, meta_client, price_redirect, reply_guardrail, telegram_client
 from app.database import Database
 
 if TYPE_CHECKING:
@@ -780,6 +780,62 @@ async def dispatch_ai_reply(
                 )
             except Exception:
                 pass
+        return
+
+    # v2.26.33: Deterministic direct-call redirect for pure price/fee inquiries (0 LLM tokens)
+    if (
+        settings.get("price_call_redirect_enabled", "false") == "true"
+        and not item.attachments
+        and price_redirect.is_pure_price_inquiry(item.text)
+    ):
+        price_reply = price_redirect.format_price_call_reply(settings)
+        try:
+            if item.platform == "whatsapp":
+                sent_ids = await meta_client.send_whatsapp_text(
+                    phone_number_id=settings.get("whatsapp_phone_number_id", ""),
+                    access_token=settings.get("whatsapp_access_token", ""),
+                    provider=settings.get("whatsapp_provider", "cloud_api"),
+                    qr_bridge_url=settings.get("whatsapp_qr_bridge_url", ""),
+                    qr_bridge_secret=settings.get("whatsapp_qr_bridge_secret", ""),
+                    recipient_phone=item.sender_id,
+                    text=price_reply,
+                    reply_to_msg_id=item.external_msg_id or None,
+                )
+            else:
+                sent_ids = await meta_client.send_messenger_text(
+                    page_access_token=settings.get("messenger_page_token", ""),
+                    recipient_psid=item.sender_id,
+                    text=price_reply,
+                )
+            p_msg = db.record_message(
+                contact_id=contact["id"],
+                platform=item.platform,
+                direction="outbound",
+                sender_type="ai",
+                external_msg_id=sent_ids[0] if sent_ids else None,
+                content=price_reply,
+                status="sent",
+            )
+            if realtime is not None:
+                await realtime.broadcast("message_sent", {"contact_id": contact["id"], "message": p_msg})
+            db.add_webhook_log(
+                item.platform,
+                "price_call_redirect",
+                200,
+                f"Directed price/fee inquiry to direct call for {contact['display_name']}",
+            )
+        except Exception as exc:
+            logger.exception("Price call-redirect delivery failure for contact %s: %s", contact["id"], exc)
+            db.record_message(
+                contact_id=contact["id"],
+                platform=item.platform,
+                direction="outbound",
+                sender_type="ai",
+                content=price_reply,
+                status="failed",
+                error_detail=str(exc),
+            )
+            db.add_webhook_log(item.platform, "delivery_error", 502, str(exc))
         return
 
     media_items = await _download_inbound_media(db, item, settings)
