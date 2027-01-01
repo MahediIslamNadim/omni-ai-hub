@@ -2868,6 +2868,328 @@
     langListeners.push(render);
   }
 
+
+  // ── v2.26.37: Overview Live AI Guardrails & 1-Click Quick Controls ──
+  function initOverviewGuardrailsCard() {
+    const overviewTab = document.getElementById("tab-overview");
+    if (!overviewTab || document.getElementById("overview-guardrails-card")) return;
+
+    const card = document.createElement("div");
+    card.id = "overview-guardrails-card";
+    card.className = "card";
+    card.setAttribute("data-admin-only", "true");
+    card.style.marginTop = "16px";
+    card.style.marginBottom = "16px";
+
+    const header = document.createElement("div");
+    header.className = "card-header";
+    header.style.display = "flex";
+    header.style.flexWrap = "wrap";
+    header.style.alignItems = "center";
+    header.style.justifyContent = "space-between";
+    header.style.gap = "10px";
+
+    const titleWrap = document.createElement("div");
+    const titleEl = document.createElement("h3");
+    titleEl.style.margin = "0";
+    const subEl = document.createElement("div");
+    subEl.className = "muted small";
+    titleWrap.appendChild(titleEl);
+    titleWrap.appendChild(subEl);
+
+    const actionsWrap = document.createElement("div");
+    actionsWrap.style.display = "flex";
+    actionsWrap.style.alignItems = "center";
+    actionsWrap.style.gap = "8px";
+    actionsWrap.style.flexWrap = "wrap";
+
+    const resumeAllBtn = document.createElement("button");
+    resumeAllBtn.type = "button";
+    resumeAllBtn.id = "overview-resume-paused-btn";
+    resumeAllBtn.className = "btn btn-sm btn-primary hidden";
+
+    const studioJumpBtn = document.createElement("button");
+    studioJumpBtn.type = "button";
+    studioJumpBtn.className = "btn btn-sm btn-secondary";
+    studioJumpBtn.addEventListener("click", () => {
+      const target = document.querySelector('.nav-item[data-tab="ai-studio"]');
+      if (target) target.click();
+    });
+
+    actionsWrap.appendChild(resumeAllBtn);
+    actionsWrap.appendChild(studioJumpBtn);
+    header.appendChild(titleWrap);
+    header.appendChild(actionsWrap);
+
+    const grid = document.createElement("div");
+    grid.id = "overview-guardrails-grid";
+    grid.style.display = "grid";
+    grid.style.gridTemplateColumns = "repeat(auto-fit, minmax(220px, 1fr))";
+    grid.style.gap = "12px";
+    grid.style.marginTop = "10px";
+
+    card.appendChild(header);
+    card.appendChild(grid);
+
+    const analyticsCard = overviewTab.querySelector(".analytics-card");
+    if (analyticsCard && analyticsCard.parentNode === overviewTab) {
+      overviewTab.insertBefore(card, analyticsCard);
+    } else {
+      overviewTab.appendChild(card);
+    }
+
+    let latestState = null;
+
+    function notify(msg) {
+      if (typeof window.showToast === "function") {
+        window.showToast(msg);
+      } else {
+        const toast = document.getElementById("toast");
+        if (toast) {
+          toast.textContent = msg;
+          toast.classList.remove("hidden");
+          window.setTimeout(() => toast.classList.add("hidden"), 3000);
+        }
+      }
+    }
+
+    async function sendToggle(key, value) {
+      try {
+        const resp = await fetch("/api/guardrails/toggle", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify({ key, value }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+          notify(data.detail || "Failed to update guardrail.");
+          return;
+        }
+        latestState = data.guardrails;
+        render();
+        const isBn = currentLang === "bn";
+        notify(isBn ? "গার্ডরেইল আপডেট হয়েছে" : "Guardrail updated");
+      } catch (_err) {
+        notify("Network error updating guardrail.");
+      }
+    }
+
+    resumeAllBtn.addEventListener("click", async () => {
+      try {
+        const resp = await fetch("/api/contacts/resume-all-paused", {
+          method: "POST",
+          credentials: "same-origin",
+        });
+        const data = await resp.json();
+        if (resp.ok) {
+          const isBn = currentLang === "bn";
+          const n = data.resumed || 0;
+          notify(isBn ? `${n} জন কাস্টমারের AI চালু হয়েছে` : `Resumed AI for ${n} contact(s)`);
+          await fetchState();
+        }
+      } catch (_err) {
+        notify("Failed to resume paused contacts.");
+      }
+    });
+
+    function buildTile(title, badgeText, badgeOn, detailText, controlEl) {
+      const tile = document.createElement("div");
+      tile.style.padding = "12px";
+      tile.style.borderRadius = "10px";
+      tile.style.border = "1px solid var(--border, rgba(148,163,184,0.22))";
+      tile.style.background = "var(--surface-2, rgba(15,23,42,0.03))";
+      tile.style.display = "flex";
+      tile.style.flexDirection = "column";
+      tile.style.gap = "8px";
+
+      const top = document.createElement("div");
+      top.style.display = "flex";
+      top.style.alignItems = "center";
+      top.style.justifyContent = "space-between";
+      top.style.gap = "8px";
+
+      const name = document.createElement("strong");
+      name.style.fontSize = "13px";
+      name.textContent = title;
+
+      const badge = document.createElement("span");
+      badge.style.fontSize = "11px";
+      badge.style.fontWeight = "600";
+      badge.style.padding = "2px 8px";
+      badge.style.borderRadius = "999px";
+      badge.style.background = badgeOn ? "rgba(16,185,129,0.16)" : "rgba(148,163,184,0.18)";
+      badge.style.color = badgeOn ? "#059669" : "var(--muted, #64748b)";
+      badge.textContent = badgeText;
+
+      top.appendChild(name);
+      top.appendChild(badge);
+
+      const det = document.createElement("div");
+      det.className = "muted small";
+      det.style.fontSize = "12px";
+      det.style.minHeight = "18px";
+      det.textContent = detailText;
+
+      tile.appendChild(top);
+      tile.appendChild(det);
+      tile.appendChild(controlEl);
+      return tile;
+    }
+
+    function render() {
+      const isBn = currentLang === "bn";
+      titleEl.textContent = isBn
+        ? "🛡️ AI গার্ডরেইল ও কুইক কন্ট্রোল"
+        : "🛡️ AI Guardrails & Quick Controls";
+      subEl.textContent = isBn
+        ? "এক ক্লিকে Welcome SMS, Auto-Resume (30m), Price Call ও রিপ্লাই ভাষা নিয়ন্ত্রণ করুন"
+        : "1-click live controls for Welcome SMS, Auto-Resume (30m), Price Call Redirect & Reply Language";
+      studioJumpBtn.textContent = isBn ? "বিস্তারিত সেটিংস ↗" : "Full Settings ↗";
+
+      if (!latestState) return;
+      const g = latestState;
+
+      const pausedN = Number(g.paused_contacts_count || 0);
+      if (pausedN > 0) {
+        resumeAllBtn.classList.remove("hidden");
+        resumeAllBtn.textContent = isBn
+          ? `▶ সব পজড AI চালু করুন (${pausedN})`
+          : `▶ Resume All Paused (${pausedN})`;
+      } else {
+        resumeAllBtn.classList.add("hidden");
+      }
+
+      grid.textContent = "";
+
+      // 1. Welcome SMS tile
+      const wmOn = !!(g.welcome_message && g.welcome_message.enabled);
+      const wmConfigured = !!(g.welcome_message && g.welcome_message.configured);
+      const wmBtn = document.createElement("button");
+      wmBtn.type = "button";
+      wmBtn.className = wmOn ? "btn btn-sm btn-secondary" : "btn btn-sm btn-primary";
+      wmBtn.textContent = wmOn
+        ? (isBn ? "বন্ধ করুন" : "Turn OFF")
+        : (isBn ? "চালু করুন" : "Turn ON");
+      wmBtn.addEventListener("click", () => sendToggle("welcome_message_enabled", !wmOn));
+      const wmDetail = wmConfigured
+        ? (g.welcome_message.preview || "")
+        : (isBn ? "মেসেজ এখনো সেট করা হয়নি (AI Studio-তে লিখুন)" : "Message text not set yet (edit in AI Studio)");
+      grid.appendChild(
+        buildTile(
+          isBn ? "ওয়েলকাম মেসেজ (First SMS)" : "Welcome SMS (First Message)",
+          wmOn ? "ON" : "OFF",
+          wmOn,
+          wmDetail,
+          wmBtn
+        )
+      );
+
+      // 2. Auto-Resume AI tile
+      const arOn = !!(g.auto_resume && g.auto_resume.enabled);
+      const arMins = (g.auto_resume && g.auto_resume.minutes) || 30;
+      const arControls = document.createElement("div");
+      arControls.style.display = "flex";
+      arControls.style.gap = "6px";
+      arControls.style.flexWrap = "wrap";
+      const arToggleBtn = document.createElement("button");
+      arToggleBtn.type = "button";
+      arToggleBtn.className = arOn ? "btn btn-sm btn-secondary" : "btn btn-sm btn-primary";
+      arToggleBtn.textContent = arOn ? (isBn ? "অফ" : "OFF") : (isBn ? "অন" : "ON");
+      arToggleBtn.addEventListener("click", () => sendToggle("auto_resume_enabled", !arOn));
+      arControls.appendChild(arToggleBtn);
+      [15, 30, 60].forEach((m) => {
+        const mb = document.createElement("button");
+        mb.type = "button";
+        mb.className = arOn && arMins === m ? "btn btn-sm btn-primary" : "btn btn-sm btn-secondary";
+        mb.textContent = `${m}m`;
+        mb.addEventListener("click", () => sendToggle("auto_resume_minutes", m));
+        arControls.appendChild(mb);
+      });
+      grid.appendChild(
+        buildTile(
+          isBn ? "হিউম্যান টেকওভার Auto-Resume" : "Human Takeover Auto-Resume",
+          arOn ? `${arMins}m` : "OFF",
+          arOn,
+          isBn
+            ? `আপনি রিপ্লাই দেওয়ার ${arMins} মিনিট পর AI নিজেই চালু হবে`
+            : `AI auto-resumes ${arMins} min after manual human reply`,
+          arControls
+        )
+      );
+
+      // 3. Price Direct-Call Redirect tile
+      const pcOn = !!(g.price_call_redirect && g.price_call_redirect.enabled);
+      const pcPhone = (g.price_call_redirect && g.price_call_redirect.phone) || "";
+      const pcBtn = document.createElement("button");
+      pcBtn.type = "button";
+      pcBtn.className = pcOn ? "btn btn-sm btn-secondary" : "btn btn-sm btn-primary";
+      pcBtn.textContent = pcOn
+        ? (isBn ? "বন্ধ করুন" : "Turn OFF")
+        : (isBn ? "চালু করুন" : "Turn ON");
+      pcBtn.addEventListener("click", () => sendToggle("price_call_redirect_enabled", !pcOn));
+      grid.appendChild(
+        buildTile(
+          isBn ? "দাম জিজ্ঞেস করলে কল-রিডাইরেক্ট" : "Price → Direct Call Redirect",
+          pcOn ? "ON" : "OFF",
+          pcOn,
+          pcPhone
+            ? (isBn ? `কল নম্বর: ${pcPhone}` : `Phone: ${pcPhone}`)
+            : (isBn ? "ফোন নম্বর সেট করুন (AI Studio)" : "Set phone in AI Studio"),
+          pcBtn
+        )
+      );
+
+      // 4. Reply Language Lock tile
+      const langMode = (g.reply_language && g.reply_language.mode) || "bn";
+      const langControls = document.createElement("div");
+      langControls.style.display = "flex";
+      langControls.style.gap = "6px";
+      langControls.style.flexWrap = "wrap";
+      [
+        { code: "bn", label: "বাংলা" },
+        { code: "en", label: "EN" },
+        { code: "auto", label: "Auto" },
+      ].forEach((opt) => {
+        const lb = document.createElement("button");
+        lb.type = "button";
+        lb.className = langMode === opt.code ? "btn btn-sm btn-primary" : "btn btn-sm btn-secondary";
+        lb.textContent = opt.label;
+        lb.addEventListener("click", () => sendToggle("reply_language", opt.code));
+        langControls.appendChild(lb);
+      });
+      grid.appendChild(
+        buildTile(
+          isBn ? "AI রিপ্লাই ভাষা (Language Lock)" : "AI Reply Language Lock",
+          langMode.toUpperCase(),
+          true,
+          (g.reply_language && g.reply_language.label) || "বাংলা (bn)",
+          langControls
+        )
+      );
+    }
+
+    async function fetchState() {
+      try {
+        const resp = await fetch("/api/guardrails/status", { credentials: "same-origin" });
+        if (!resp.ok) return;
+        latestState = await resp.json();
+        render();
+      } catch (_err) {
+        // Silent when unauthenticated on login screen
+      }
+    }
+
+    const refreshBtn = document.getElementById("refresh-btn");
+    if (refreshBtn) refreshBtn.addEventListener("click", fetchState);
+    const overviewNav = document.querySelector('.nav-item[data-tab="overview"]');
+    if (overviewNav) overviewNav.addEventListener("click", fetchState);
+
+    render();
+    fetchState();
+    langListeners.push(render);
+  }
+
   function boot() {
     initBrandLogo();
     applyTheme(resolveInitialTheme());
@@ -2891,6 +3213,7 @@
     initSimulatorQuickTests();
     initInboxAutoResumeControls();
     initTelegramCommandsCheatSheet();
+    initOverviewGuardrailsCard();
     initKbStarterTemplates();
     initChannelsBeginnerGuide();
     initCommandPalette();
