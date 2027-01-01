@@ -757,7 +757,8 @@ async function runAISimulation(runLlm) {
         document.getElementById("test-llm-reply").textContent = res.predicted_reply;
       } else {
         document.getElementById("test-llm-reply").textContent = res.lead_extracted
-          ? `Extracted Lead:\n${JSON.stringify(res.lead_extracted, null, 2)}`
+          ? `Extracted Lead:
+${JSON.stringify(res.lead_extracted, null, 2)}`
           : "Pipeline rules evaluated. Click 'Run Full Simulation' to also generate an LLM reply.";
       }
     } else if (res.llm.skipped) {
@@ -1100,6 +1101,14 @@ async function loadContacts() {
   if (effectivePlatform) params.set("platform", effectivePlatform);
   if (t) params.set("tag", t);
   let contacts = await api(`/api/contacts?${params.toString()}`);
+  const pausedCount = contacts.filter((c) => !!c.ai_paused).length;
+  const resumeAllBtn = document.getElementById("inbox-resume-all-btn");
+  if (resumeAllBtn) {
+    resumeAllBtn.dataset.pausedCount = String(pausedCount);
+    const labelTpl = resumeAllBtn.dataset.labelTpl || "Resume All Paused ({n})";
+    resumeAllBtn.textContent = labelTpl.replace("{n}", String(pausedCount));
+    resumeAllBtn.classList.toggle("hidden", pausedCount === 0);
+  }
   if (qf === "paused") {
     contacts = contacts.filter((c) => !!c.ai_paused);
   }
@@ -1126,7 +1135,15 @@ async function loadContacts() {
               <strong>${state.unreadContacts.has(c.id) ? '<span class="unread-dot"></span>' : ""}${esc(label)}</strong>
               <span>
                 <span class="badge ${c.platform === "whatsapp" ? "badge-wa" : "badge-fb"}">${c.platform === "whatsapp" ? "WA" : "FB"}</span>
-                ${c.ai_paused ? `<span class="badge badge-paused">Human</span>` : ""}
+                ${(() => {
+                  if (!c.ai_paused) return "";
+                  const ar = c.auto_resume_status || {};
+                  if (ar.enabled && ar.ready_to_resume) return `<span class="badge badge-paused">Human · Auto Ready</span>`;
+                  if (ar.enabled && typeof ar.remaining_minutes === "number" && ar.remaining_minutes > 0) {
+                    return `<span class="badge badge-paused">Human · Auto ${ar.remaining_minutes}m</span>`;
+                  }
+                  return `<span class="badge badge-paused">Human</span>`;
+                })()}
               </span>
             </div>
             <div class="contact-preview">${esc(c.last_message || "")}</div>
@@ -1177,7 +1194,18 @@ async function loadThread(contactId) {
   if (inboxLayout) inboxLayout.classList.add("mobile-thread-open");
 
   document.getElementById("thread-name").textContent = data.contact.display_name || data.contact.external_id;
-  document.getElementById("thread-meta").textContent = `${data.contact.platform.toUpperCase()} • ID: ${data.contact.external_id}`;
+  const arThread = data.contact.auto_resume_status || {};
+  let pauseNote = "";
+  if (data.contact.ai_paused) {
+    if (arThread.enabled && arThread.ready_to_resume) {
+      pauseNote = " • Human Takeover (Auto-resume ready on next SMS)";
+    } else if (arThread.enabled && typeof arThread.remaining_minutes === "number" && arThread.remaining_minutes > 0) {
+      pauseNote = ` • Human Takeover (Auto-resumes in ${arThread.remaining_minutes}m)`;
+    } else {
+      pauseNote = " • Human Takeover (Manual resume)";
+    }
+  }
+  document.getElementById("thread-meta").textContent = `${data.contact.platform.toUpperCase()} • ID: ${data.contact.external_id}${pauseNote}`;
   const tagsInput = document.getElementById("contact-tags-input");
   if (tagsInput) tagsInput.value = data.contact.tags || "";
   const notesInput = document.getElementById("contact-notes-input");
