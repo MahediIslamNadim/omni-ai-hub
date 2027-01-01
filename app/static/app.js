@@ -702,10 +702,12 @@ async function runAISimulation(runLlm) {
   fullBtn.disabled = true;
   if (dryBtn) dryBtn.disabled = true;
   fullBtn.textContent = runLlm ? "Simulating..." : "Run Full Simulation";
+  const firstSmsEl = document.getElementById("simulate-first-sms-checkbox");
+  const isFirstMessage = Boolean(firstSmsEl && firstSmsEl.checked);
   try {
     const res = await api("/api/ai/simulate", {
       method: "POST",
-      body: JSON.stringify({ message: msg, run_llm: runLlm }),
+      body: JSON.stringify({ message: msg, run_llm: runLlm, is_first_message: isFirstMessage }),
     });
     box.classList.remove("hidden");
     const pills = [];
@@ -715,6 +717,20 @@ async function runAISimulation(runLlm) {
         ? `<span class="sim-badge sim-badge-ok">Hours: Open (${esc(bh.action || "run_ai")})</span>`
         : `<span class="sim-badge sim-badge-warn">Hours: Closed (${esc(bh.action || "away")})</span>`
     );
+    const wm = res.welcome_message || {};
+    if (wm.triggered) {
+      pills.push(`<span class="sim-badge sim-badge-ok">Welcome SMS: Instant (0 tok)</span>`);
+    }
+    const pr = res.price_call_redirect || {};
+    if (pr.triggered) {
+      pills.push(`<span class="sim-badge sim-badge-ok">Price Redirect: Direct Call (0 tok)</span>`);
+    } else if (pr.mode === "llm_guardrail") {
+      pills.push(`<span class="sim-badge sim-badge-warn">Price Redirect: LLM Call Rule</span>`);
+    }
+    if (res.reply_language && res.reply_language !== "auto") {
+      const langLabel = res.reply_language === "bn" ? "Bengali" : "English";
+      pills.push(`<span class="sim-badge sim-badge-ok">Lang Lock: ${esc(langLabel)}</span>`);
+    }
     const ho = res.handoff || {};
     pills.push(
       ho.triggered
@@ -735,11 +751,15 @@ async function runAISimulation(runLlm) {
 
     const kbNote = kbTitles.length ? ` | KB: ${kbTitles.join(", ")}` : "";
     if (!runLlm || !res.llm) {
-      document.getElementById("test-llm-meta").textContent = `Dry-Run Only (0 tokens)${kbNote}`;
-      document.getElementById("test-llm-reply").textContent = res.lead_extracted
-        ? `Extracted Lead:
-${JSON.stringify(res.lead_extracted, null, 2)}`
-        : "Pipeline rules evaluated. Click 'Run Full Simulation' to also generate an LLM reply.";
+      const reasonNote = res.predicted_reason ? ` | ${res.predicted_reason}` : "";
+      document.getElementById("test-llm-meta").textContent = `Dry-Run Only (0 tokens)${reasonNote}${kbNote}`;
+      if (res.predicted_reply) {
+        document.getElementById("test-llm-reply").textContent = res.predicted_reply;
+      } else {
+        document.getElementById("test-llm-reply").textContent = res.lead_extracted
+          ? `Extracted Lead:\n${JSON.stringify(res.lead_extracted, null, 2)}`
+          : "Pipeline rules evaluated. Click 'Run Full Simulation' to also generate an LLM reply.";
+      }
     } else if (res.llm.skipped) {
       document.getElementById("test-llm-meta").textContent = `LLM Skipped: ${res.llm.skipped_reason}${kbNote}`;
       document.getElementById("test-llm-reply").textContent = res.llm.reply || "(No auto-reply would be sent)";
