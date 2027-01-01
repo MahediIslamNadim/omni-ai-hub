@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
 from app import abuse_guard, adaptive_memory, business_hours, clinic_schedule_guard, contact_profile, context_memory, etiquette, followup_engine, handoff, inbound_hooks, lead_extractor, llm_client, media_replies, message_formatter, meta_client, reply_guardrail, telegram_client
@@ -484,6 +485,46 @@ async def _maybe_trigger_auto_handoff(
     return True
 
 
+
+def _parse_iso_utc(raw: str | None) -> datetime | None:
+    """Parse ISO-8601 UTC timestamps stored in SQLite (e.g. 2027-01-01T12:00:00Z)."""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _should_auto_resume_ai(
+    db: Database,
+    contact: dict[str, Any],
+    settings: dict[str, str],
+    merged_count: int = 1,
+) -> tuple[bool, int]:
+    """Return (should_resume, configured_minutes) if a paused chat has been idle long enough."""
+    if settings.get("auto_resume_enabled", "true") != "true":
+        return False, 30
+    try:
+        resume_mins = max(5, min(1440, int(settings.get("auto_resume_minutes") or "30")))
+    except ValueError:
+        resume_mins = 30
+
+    recent_msgs = db.get_contact_messages(contact["id"], limit=max(10, merged_count + 5))
+    prior_msgs = recent_msgs[:-merged_count] if merged_count > 0 and len(recent_msgs) >= merged_count else []
+    ref_ts = prior_msgs[-1].get("created_at") if prior_msgs else contact.get("created_at")
+    last_dt = _parse_iso_utc(ref_ts)
+    if last_dt is None:
+        return False, resume_mins
+    elapsed = datetime.now(timezone.utc) - last_dt
+    return elapsed >= timedelta(minutes=resume_mins), resume_mins
+
 async def dispatch_ai_reply(
     db: Database,
     contact_id: int,
@@ -509,8 +550,28 @@ async def dispatch_ai_reply(
         db.add_webhook_log(item.platform, "skipped", 200, "Messenger channel AI is paused")
         return
     if contact.get("ai_paused"):
-        db.add_webhook_log(item.platform, "handoff", 200, f"Human takeover active for {contact['display_name']}")
-        return
+        should_resume, resume_mins = _should_auto_resume_ai(db, contact, settings, merged_count=merged_count)
+        if should_resume:
+            db.set_contact_ai_paused(contact["id"], False)
+            contact["ai_paused"] = 0
+            db.add_webhook_log(
+                item.platform,
+                "auto_resumed_ai",
+                200,
+                f"Auto-resumed AI for {contact['display_name']} after {resume_mins}m idle",
+            )
+            if realtime is not None:
+                await realtime.broadcast(
+                    "contact_updated",
+                    {
+                        "contact_id": contact["id"],
+                        "ai_paused": 0,
+                        "reason": f"Auto-resumed after {resume_mins}m idle",
+                    },
+                )
+        else:
+            db.add_webhook_log(item.platform, "handoff", 200, f"Human takeover active for {contact['display_name']}")
+            return
 
     schedule = business_hours.evaluate_business_hours(settings)
     if schedule.action == "pause_silent":

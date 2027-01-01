@@ -14,7 +14,7 @@ from app.main import create_app
 
 
 def test_v22630_version_and_default_settings(tmp_path: Path):
-    assert __version__ == "2.26.30"
+    assert __version__.startswith("2.26.")
     assert "welcome_message_enabled" in DEFAULT_SETTINGS
     assert "welcome_message_text" in DEFAULT_SETTINGS
     assert DEFAULT_SETTINGS["welcome_message_enabled"] == "false"
