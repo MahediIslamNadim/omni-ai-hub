@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app import backup_manager, business_hours, handoff, kb_importer, lead_extractor, llm_client, meta_client, meta_compliance, meta_oauth, price_redirect, processor, telegram_client, whatsapp_qr_bridge
+from app import backup_manager, business_hours, handoff, kb_importer, lead_extractor, llm_client, meta_client, meta_compliance, meta_oauth, price_redirect, processor, telegram_client, telegram_commands, whatsapp_qr_bridge
 from app.config import (
     COOKIE_SECURE,
     LOGIN_LOCKOUT_SECONDS,
@@ -1681,6 +1681,20 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
         except Exception as exc:
             repo.add_webhook_log("telegram", "telegram_alert_error", 502, str(exc))
             raise HTTPException(status_code=502, detail=str(exc))
+
+    @app.get("/api/telegram/commands")
+    async def api_telegram_commands(
+        _: dict = Depends(require_user),
+        repo: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        settings = repo.get_all_settings(masked=False)
+        enabled = str(settings.get("telegram_commands_enabled", "true")).lower() != "false"
+        configured = bool((settings.get("telegram_bot_token") or "").strip() and (settings.get("telegram_chat_id") or "").strip())
+        return {
+            "enabled": enabled,
+            "configured": configured,
+            "commands": telegram_commands.get_command_catalog(),
+        }
 
     @app.get("/api/kb")
     async def api_list_kb(_: dict = Depends(require_user), repo: Database = Depends(get_db)) -> list[dict[str, Any]]:
