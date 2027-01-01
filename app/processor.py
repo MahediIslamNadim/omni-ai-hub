@@ -602,6 +602,63 @@ async def dispatch_ai_reply(
 
     await _maybe_capture_lead(db, contact, item, prior_history, kb_entries, settings, realtime=realtime)
 
+    # v2.26.30: Exact verbatim Auto Welcome Message (First SMS) for brand-new customers
+    welcome_text = (settings.get("welcome_message_text") or "").strip()
+    is_first_customer_turn = not any(m.get("direction") == "outbound" for m in prior_history)
+    if (
+        settings.get("welcome_message_enabled", "false") == "true"
+        and welcome_text
+        and is_first_customer_turn
+    ):
+        try:
+            if item.platform == "whatsapp":
+                sent_ids = await meta_client.send_whatsapp_text(
+                    phone_number_id=settings.get("whatsapp_phone_number_id", ""),
+                    access_token=settings.get("whatsapp_access_token", ""),
+                    provider=settings.get("whatsapp_provider", "cloud_api"),
+                    qr_bridge_url=settings.get("whatsapp_qr_bridge_url", ""),
+                    qr_bridge_secret=settings.get("whatsapp_qr_bridge_secret", ""),
+                    recipient_phone=item.sender_id,
+                    text=welcome_text,
+                    reply_to_msg_id=item.external_msg_id or None,
+                )
+            else:
+                sent_ids = await meta_client.send_messenger_text(
+                    page_access_token=settings.get("messenger_page_token", ""),
+                    recipient_psid=item.sender_id,
+                    text=welcome_text,
+                )
+            welcome_msg = db.record_message(
+                contact_id=contact["id"],
+                platform=item.platform,
+                direction="outbound",
+                sender_type="ai",
+                external_msg_id=sent_ids[0] if sent_ids else None,
+                content=welcome_text,
+                status="sent",
+            )
+            if realtime is not None:
+                await realtime.broadcast("message_sent", {"contact_id": contact["id"], "message": welcome_msg})
+            db.add_webhook_log(
+                item.platform,
+                "welcome_message_sent",
+                200,
+                f"Sent first-SMS welcome message to {contact['display_name']}",
+            )
+        except Exception as exc:
+            logger.exception("Welcome message delivery failure for contact %s: %s", contact["id"], exc)
+            db.record_message(
+                contact_id=contact["id"],
+                platform=item.platform,
+                direction="outbound",
+                sender_type="ai",
+                content=welcome_text,
+                status="failed",
+                error_detail=str(exc),
+            )
+            db.add_webhook_log(item.platform, "delivery_error", 502, str(exc))
+        return
+
     # v2.7.0: Real-time reply-loop closure (appointment confirmation & post-visit feedback)
     try:
         await inbound_hooks.process_inbound_lifecycle_hooks(
