@@ -1,5 +1,5 @@
 /* ==========================================================================
-   OmniAI Hub v2.26.31 — Theme Engine, Brand Logo, Bilingual Beginner Guide
+   OmniAI Hub v2.26.32 — Theme Engine, Brand Logo, Bilingual Beginner Guide
    (EN / বাংলা), 1-Click Setup Troubleshooter, KB Starter Templates,
    AI Studio Persona Presets, Channel Setup Chooser, Inbox Starter Replies
    & Command Palette (Ctrl+K)
@@ -121,6 +121,12 @@
       autoResumeOnOpt: "Enabled (Auto turn AI back ON)",
       autoResumeOffOpt: "Disabled (Stay paused until manual Resume)",
       autoResumeMinsLabel: "Auto-Resume Delay (Minutes, e.g. 30)",
+      replyLangTitle: "AI Reply Language Lock",
+      replyLangSub: "Force the AI to always reply in Bengali or English — even if a customer messages in Banglish or another language.",
+      replyLangLabel: "Reply Language Mode",
+      replyLangAutoOpt: "Auto (Match customer's language)",
+      replyLangBnOpt: "Always Bengali (সব সময় বাংলা)",
+      replyLangEnOpt: "Always English",
       tsTitle: "1-Click Setup Troubleshooter & Help",
       tsSub:
         "Automatically checks your AI, Knowledge Base, Channels & Inbox — and shows 1-click fixes in plain language.",
@@ -218,6 +224,12 @@
       autoResumeOnOpt: "চালু (নির্দিষ্ট মিনিট পর AI নিজেই চালু হবে)",
       autoResumeOffOpt: "বন্ধ (ম্যানুয়ালি Resume না করা পর্যন্ত বন্ধ থাকবে)",
       autoResumeMinsLabel: "কত মিনিট পর অটো চালু হবে (যেমন: 30)",
+      replyLangTitle: "AI রিপ্লাই ভাষা লক (Reply Language)",
+      replyLangSub: "কাস্টমার ইংরেজি বা বাংলিশ যেভাবেই মেসেজ দিক না কেন, AI যেন সব সময় আপনার পছন্দের ভাষায় (যেমন: সব সময় বাংলা) উত্তর দেয় তা এখান থেকে ঠিক করুন।",
+      replyLangLabel: "উত্তরের ভাষা নির্বাচন করুন",
+      replyLangAutoOpt: "অটো (কাস্টমারের ভাষা অনুযায়ী)",
+      replyLangBnOpt: "সব সময় বাংলা (Always Bengali)",
+      replyLangEnOpt: "সব সময় ইংরেজি (Always English)",
       tsTitle: "১-ক্লিক সেটআপ ট্রাবলশুটার ও হেল্প",
       tsSub:
         "আপনার AI, Knowledge Base, Channels ও Inbox অটো চেক করে সহজ ভাষায় সমাধান দেখায়।",
@@ -624,6 +636,86 @@
       }
       if (typeof s.auto_resume_minutes === "string" && s.auto_resume_minutes.trim()) {
         minsInput.value = s.auto_resume_minutes.trim();
+      }
+    });
+  }
+
+  /* --- AI Reply Language Lock Controls (#ai-settings-form) --- */
+  function initReplyLanguageSection() {
+    const aiForm = document.getElementById("ai-settings-form");
+    if (!aiForm || document.getElementById("reply-language-section")) return;
+
+    const wrap = document.createElement("div");
+    wrap.id = "reply-language-section";
+    wrap.style.margin = "14px 0";
+    wrap.style.padding = "14px 16px";
+    wrap.style.borderRadius = "12px";
+    wrap.style.border = "1px solid var(--border, rgba(16,185,129,0.28))";
+    wrap.style.background = "var(--surface-2, rgba(16,185,129,0.05))";
+
+    const h4 = document.createElement("div");
+    h4.style.fontWeight = "700";
+    h4.style.fontSize = "0.95rem";
+
+    const sub = document.createElement("p");
+    sub.className = "muted small";
+    sub.style.margin = "4px 0 10px 0";
+
+    const fieldLabel = document.createElement("label");
+    fieldLabel.className = "field";
+    const fieldSpan = document.createElement("span");
+    const langSelect = document.createElement("select");
+    langSelect.name = "reply_language";
+    langSelect.id = "reply-language-select";
+
+    const optAuto = document.createElement("option");
+    optAuto.value = "auto";
+    const optBn = document.createElement("option");
+    optBn.value = "bn";
+    const optEn = document.createElement("option");
+    optEn.value = "en";
+
+    langSelect.appendChild(optAuto);
+    langSelect.appendChild(optBn);
+    langSelect.appendChild(optEn);
+    fieldLabel.appendChild(fieldSpan);
+    fieldLabel.appendChild(langSelect);
+
+    wrap.appendChild(h4);
+    wrap.appendChild(sub);
+    wrap.appendChild(fieldLabel);
+
+    const autoResumeSec = document.getElementById("auto-resume-section");
+    if (autoResumeSec && autoResumeSec.parentNode === aiForm) {
+      aiForm.insertBefore(wrap, autoResumeSec.nextSibling);
+    } else {
+      const promptField = aiForm.querySelector('textarea[name="system_prompt"]');
+      const promptWrapper = promptField ? promptField.closest("label.field") : null;
+      if (promptWrapper && promptWrapper.parentNode === aiForm) {
+        aiForm.insertBefore(wrap, promptWrapper);
+      } else {
+        aiForm.appendChild(wrap);
+      }
+    }
+
+    function renderReplyLangCopy() {
+      const copy = UI_COPY[currentLang];
+      h4.textContent = copy.replyLangTitle;
+      sub.textContent = copy.replyLangSub;
+      fieldSpan.textContent = copy.replyLangLabel;
+      optAuto.textContent = copy.replyLangAutoOpt;
+      optBn.textContent = copy.replyLangBnOpt;
+      optEn.textContent = copy.replyLangEnOpt;
+    }
+
+    renderReplyLangCopy();
+    langListeners.push(renderReplyLangCopy);
+
+    safeFetchJson("/api/settings").then((s) => {
+      if (!s || typeof s.reply_language !== "string") return;
+      const val = s.reply_language.trim().toLowerCase();
+      if (val === "bn" || val === "en" || val === "auto") {
+        langSelect.value = val;
       }
     });
   }
@@ -2386,6 +2478,7 @@
     initAiStudioPresets();
     initWelcomeMessageSection();
     initAutoResumeSection();
+    initReplyLanguageSection();
     initKbStarterTemplates();
     initChannelsBeginnerGuide();
     initCommandPalette();
