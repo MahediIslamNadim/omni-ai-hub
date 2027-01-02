@@ -16,7 +16,17 @@ from typing import Any
 
 BACKUP_FILENAME_RE = re.compile(r"^omni_ai_hub_\d{8}_\d{6}(?:_[a-zA-Z0-9_-]{1,24})?\.db(?:\.gz)?$")
 SQLITE_HEADER_MAGIC = b"SQLite format 3\x00"
-_INSPECT_TABLES: tuple[str, ...] = ("contacts", "messages", "leads", "kb_entries", "users")
+_INSPECT_TABLES: tuple[str, ...] = (
+    "contacts",
+    "messages",
+    "leads",
+    "knowledge_base",
+    "admin_users",
+    "canned_replies",
+    "settings",
+    "kb_entries",
+    "users",
+)
 
 
 def _file_sha256(path: Path) -> str:

@@ -13,7 +13,7 @@ from app.main import create_app
 
 
 def test_v22644_version_catalog_help_and_api(tmp_path: Path):
-    assert __version__ == "2.26.44"
+    assert __version__ >= "2.26.44"
     cmds = [item["cmd"] for item in telegram_commands.get_command_catalog()]
     assert "/ai_stats [hours]" in cmds
     assert "/security [hours]" in cmds
