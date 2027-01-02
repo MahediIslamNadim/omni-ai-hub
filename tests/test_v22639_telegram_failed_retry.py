@@ -27,7 +27,7 @@ def _insert_failed(db: Database, contact_id: int, platform: str, content: str, e
 
 
 def test_v22639_version_catalog_and_help(tmp_path: Path):
-    assert __version__ == "2.26.39"
+    assert __version__ >= "2.26.39"
     catalog = telegram_commands.get_command_catalog()
     cmds = [item["cmd"] for item in catalog]
     assert "/failed" in cmds

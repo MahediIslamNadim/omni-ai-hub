@@ -36,7 +36,7 @@ from typing import Any
 
 import httpx
 
-from app import daily_digest, database as _db_mod, delivery_dlq_audit, knowledge_gaps, processor, telegram_client
+from app import daily_digest, database as _db_mod, delivery_dlq_audit, knowledge_gaps, meta_client, processor, telegram_client
 
 _db_mod.DEFAULT_SETTINGS.setdefault("telegram_commands_enabled", "true")
 
@@ -44,6 +44,8 @@ logger = logging.getLogger("omni_ai_hub.telegram_commands")
 
 _TEACH_CMD_RE = re.compile(r"^/teach(?:@\S+)?\s+(\d+)\s+(.+)$", re.DOTALL | re.IGNORECASE)
 _KB_CMD_RE = re.compile(r"^/kb(?:@\S+)?\s+(.+)$", re.DOTALL | re.IGNORECASE)
+_REPLY_CMD_RE = re.compile(r"^/reply(?:@\S+)?\s+(\d+)\s+(.+)$", re.DOTALL | re.IGNORECASE)
+_LEAD_CMD_RE = re.compile(r"^/lead(?:@\S+)?\s+(\d+)\s+([a-zA-Z]+)(?:\s+(.+))?$", re.DOTALL | re.IGNORECASE)
 
 
 def _utc_iso() -> str:
@@ -162,6 +164,8 @@ def get_command_catalog() -> list[dict[str, str]]:
         {"cmd": "/lang <bn|en|auto>", "en": "Lock AI reply language (Bengali/English/Auto)", "bn": "AI রিপ্লাইয়ের ভাষা (bn/en/auto) সেট করুন"},
         {"cmd": "/price_call <on|off|phone>", "en": "Toggle Price Direct-Call Redirect or update phone", "bn": "দাম জানতে কল রিডাইরেক্ট চালু/বন্ধ বা নম্বর বদলান"},
         {"cmd": "/leads", "en": "Show recent 10 captured leads & bookings", "bn": "সাম্প্রতিক ১০টি লিড ও অ্যাপয়েন্টমেন্ট"},
+        {"cmd": "/lead <id> <status> [note]", "en": "Update lead status (new/confirmed/completed/cancelled)", "bn": "লিড স্ট্যাটাস আপডেট (confirmed/completed/cancelled)"},
+        {"cmd": "/reply <contact_id> <msg>", "en": "Send direct WhatsApp/Messenger reply & pause AI", "bn": "কাস্টমারকে সরাসরি রিপ্লাই পাঠান ও AI পজ করুন"},
         {"cmd": "/gaps", "en": "List open unanswered Knowledge Gaps", "bn": "উত্তরহীন ওপেন Knowledge Gaps তালিকা"},
         {"cmd": "/teach <id> <answer>", "en": "Resolve a Knowledge Gap and save to KB", "bn": "গ্যাপের উত্তর সরাসরি Knowledge Base-এ যোগ করুন"},
         {"cmd": "/dismiss <id>", "en": "Dismiss an irrelevant Knowledge Gap", "bn": "অপ্রয়োজনীয় Knowledge Gap বাদ দিন"},
@@ -185,6 +189,8 @@ def _format_help(business_name: str) -> str:
         "/lang <bn|en|auto> — AI রিপ্লাইয়ের ভাষা লক করুন (bn/en/auto)\n"
         "/price_call <on|off|ফোন> — দাম জানতে সরাসরি কল রিডাইরেক্ট নিয়ন্ত্রণ করুন\n"
         "/leads — সাম্প্রতিক ১০টি লিড ও অ্যাপয়েন্টমেন্ট\n"
+        "/lead <id> <confirmed|completed|cancelled> [নোট] — লিড স্ট্যাটাস আপডেট করুন\n"
+        "/reply <contact_id> <মেসেজ> — কাস্টমারকে সরাসরি রিপ্লাই পাঠান ও AI পজ করুন\n"
         "/gaps — উত্তরহীন ওপেন Knowledge Gaps তালিকা\n"
         "/teach <id> <উত্তর> — গ্যাপের উত্তর সরাসরি Knowledge Base-এ যোগ করুন\n"
         "/dismiss <id> — অপ্রয়োজনীয় Knowledge Gap বাদ দিন\n"
@@ -307,6 +313,7 @@ def _format_leads(db: Any) -> str:
         prod = (lead.get("product") or "-")[:40]
         status = lead.get("status") or "new"
         lines.append(f"• #{lead['id']} [{status}] {name} ({phone}) — {prod}")
+    lines.append("\nস্ট্যাটাস আপডেট: /lead <id> confirmed|completed|cancelled [নোট]")
     return "\n".join(lines)
 
 
@@ -396,6 +403,123 @@ async def handle_admin_command(
 
     if cmd == "/leads":
         return "leads", _format_leads(db)
+
+    if cmd == "/lead":
+        match = _LEAD_CMD_RE.match((text or "").strip())
+        if not match:
+            return (
+                "lead_invalid",
+                "⚠️ সঠিক ফরম্যাট: /lead <id> <new|confirmed|completed|cancelled> [নোট]\n"
+                "উদাহরণ: /lead 12 confirmed শুক্রবার বিকাল ৪টা",
+            )
+        lead_id = int(match.group(1))
+        new_status = match.group(2).strip().lower()
+        note_text = (match.group(3) or "").strip()[:500]
+        if new_status not in _db_mod.VALID_LEAD_STATUSES:
+            allowed = ", ".join(sorted(_db_mod.VALID_LEAD_STATUSES))
+            return (
+                "lead_invalid_status",
+                f"⚠️ অবৈধ স্ট্যাটাস '{new_status}'। গ্রহণযোগ্য স্ট্যাটাস: {allowed}",
+            )
+        updated = db.update_lead(
+            lead_id,
+            status=new_status,
+            notes=note_text if note_text else None,
+        )
+        if not updated:
+            return "lead_not_found", f"❌ Lead #{lead_id} খুঁজে পাওয়া যায়নি।"
+        db.add_webhook_log(
+            "telegram",
+            "telegram_cmd_lead_update",
+            200,
+            f"Admin updated lead #{lead_id} status={new_status} via Telegram",
+        )
+        cname = updated.get("customer_name") or "-"
+        phone = updated.get("phone") or "-"
+        note_line = f"\nনোট: {updated['notes']}" if updated.get("notes") else ""
+        return (
+            "lead_updated",
+            f"✅ Lead #{lead_id} আপডেট হয়েছে!\n"
+            f"• কাস্টমার: {cname} ({phone})\n"
+            f"• নতুন স্ট্যাটাস: {updated['status']}{note_line}",
+        )
+
+    if cmd == "/reply":
+        match = _REPLY_CMD_RE.match((text or "").strip())
+        if not match or not match.group(2).strip():
+            return (
+                "reply_invalid",
+                "⚠️ সঠিক ফরম্যাট: /reply <contact_id> <মেসেজ> (আইডি দেখতে /paused লিখুন)",
+            )
+        cid = int(match.group(1))
+        msg_text = match.group(2).strip()[:2000]
+        contact = db.get_contact(cid)
+        if not contact:
+            return "reply_not_found", f"❌ Contact #{cid} খুঁজে পাওয়া যায়নি।"
+        plat = str(contact.get("platform") or "whatsapp").lower()
+        name = contact.get("display_name") or contact.get("external_id") or f"#{cid}"
+        try:
+            if plat == "whatsapp":
+                sent_ids = await meta_client.send_whatsapp_text(
+                    phone_number_id=cfg.get("whatsapp_phone_number_id", ""),
+                    access_token=cfg.get("whatsapp_access_token", ""),
+                    provider=cfg.get("whatsapp_provider", "cloud_api"),
+                    qr_bridge_url=cfg.get("whatsapp_qr_bridge_url", ""),
+                    qr_bridge_secret=cfg.get("whatsapp_qr_bridge_secret", ""),
+                    recipient_phone=contact["external_id"],
+                    text=msg_text,
+                )
+            else:
+                sent_ids = await meta_client.send_messenger_text(
+                    page_access_token=cfg.get("messenger_page_token", ""),
+                    recipient_psid=contact["external_id"],
+                    text=msg_text,
+                )
+            ext_id = sent_ids[0] if sent_ids else None
+            db.record_message(
+                contact_id=cid,
+                platform=plat,
+                direction="outbound",
+                sender_type="human",
+                content=msg_text,
+                status="sent",
+                external_msg_id=ext_id,
+            )
+            db.set_contact_ai_paused(cid, True)
+            db.add_webhook_log(
+                plat,
+                "telegram_cmd_reply",
+                200,
+                f"Admin sent direct {plat} reply to contact #{cid} via Telegram",
+            )
+            return (
+                "reply_sent",
+                f"✅ {plat.upper()} রিপ্লাই পাঠানো হয়েছে: Contact #{cid} ({name})\n"
+                f"⏸️ এই চ্যাটের AI পজ করা হয়েছে (চালু করতে: /resume {cid})",
+            )
+        except Exception as exc:
+            safe_err = delivery_dlq_audit.sanitize_error_snippet(str(exc), max_len=100)
+            db.record_message(
+                contact_id=cid,
+                platform=plat,
+                direction="outbound",
+                sender_type="human",
+                content=msg_text,
+                status="failed",
+                error_detail=str(exc),
+            )
+            db.add_webhook_log(
+                plat,
+                "telegram_cmd_reply",
+                502,
+                f"Admin direct {plat} reply to contact #{cid} failed via Telegram: {safe_err}",
+            )
+            return (
+                "reply_failed",
+                f"❌ Contact #{cid} ({name})-কে {plat.upper()} রিপ্লাই পাঠানো যায়নি।\n"
+                f"কারণ: {safe_err}\n"
+                f"পরে রিসেন্ড করতে: /retry_failed",
+            )
 
     if cmd == "/gaps":
         return "gaps", _format_gaps(db)
