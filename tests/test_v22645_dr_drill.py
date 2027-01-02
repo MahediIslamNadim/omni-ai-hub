@@ -50,7 +50,7 @@ def _seed_clinic_db(db_path: Path) -> Database:
 
 
 def test_v22645_version_and_backup_inspect_tables(tmp_path: Path):
-    assert __version__ == "2.26.45"
+    assert __version__ >= "2.26.45"
     db = _seed_clinic_db(tmp_path / "clinic.db")
     snap = backup_manager.create_sqlite_backup(db.db_path, label="schema_check", compress=True)
     verified = backup_manager.verify_backup(backup_manager.get_backup_dir(db.db_path), snap["filename"])

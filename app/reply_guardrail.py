@@ -1,4 +1,4 @@
-"""AI Reply Guardrail Engine — prevents price hallucinations, wrong locations, unverified phone numbers, prompt leaks, and unsafe medical dosing (v2.26.6).
+"""AI Reply Guardrail Engine — prevents price hallucinations, wrong locations, unverified phone numbers, prompt leaks, medical overpromises, and unsafe medication dosing (v2.26.46).
 
 Runs as a deterministic, zero-latency safety & accuracy layer right before any AI
 reply is delivered to WhatsApp or Facebook Messenger.
@@ -22,9 +22,19 @@ _INTERNAL_LEAK_PATTERNS = (
 
 _ANTIBIOTIC_DOSING_RE = re.compile(
     r"(amoxicillin|azithromycin|cefixime|ciprofloxacin|metronidazole|flucloxacillin|"
-    r"অ্যামোক্সিসিলিন|অ্যাজিথ্রোমাইসিন|সেফিক্সিম|মেট্রোনিডাজল)"
-    r".{0,45}(\d+\s*(?:mg|ml|মিলিগ্রাম|বেলা|বার))",
+    r"paracetamol|napa|ibuprofen|diclofenac|ketorolac|lidocaine|prednisolone|"
+    r"অ্যামোক্সিসিলিন|অ্যাজিথ্রোমাইসিন|সেফিক্সিম|মেট্রোনিডাজল|"
+    r"প্যারাসিটামল|নাপা|ন্যাপা|আইবুপ্রোফেন|ডাইক্লোফেনাক|লিডোকেইন)"
+    r".{0,50}([\d০-৯]+(?:\.[\d০-৯]+)?\s*(?:mg|ml|মিলিগ্রাম|মিলি|চামচ|ড্রপ|ফোঁটা|ট্যাবলেট|ক্যাপসুল|বেলা|বার))",
     re.IGNORECASE | re.DOTALL,
+)
+
+# Medical overpromise / absolute zero-risk guarantee patterns
+_MEDICAL_OVERPROMISE_RE = re.compile(
+    r"(?:(?:100%|১০০%)\s*(?:guarantee|guaranteed|গ্যারান্টি|নিশ্চয়তা|নিশ্চয়তা)"
+    r"|(?:zero|0%)\s*(?:risk|pain|side\s*effects?)"
+    r"|কোনো\s*(?:ব্যথা|রিস্ক|ঝুঁকি)\s*হবে\s*না\s*গ্যারান্টি)",
+    re.IGNORECASE,
 )
 
 # Common wrong-city hallucinations when the clinic is in Katkhal, Mithamain, Kishoreganj
@@ -35,6 +45,7 @@ _WRONG_CITY_PAIRS = (
 
 # Matches Bangladeshi mobile numbers in English or Bengali digits (with optional +88 / 88 prefix and spaces/dashes)
 _BN_TO_EN_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
+_INVISIBLE_PHONE_CHARS_RE = re.compile(r"[\u200b\u200c\u200d\u2060\ufeff]")
 _BD_PHONE_RE = re.compile(
     r"(?:(?:\+?88|\+?৮৮)[\s\-]?)?(?:01|০১)[3-9৩-৯][\s\-]?(?:[0-9০-৯][\s\-]?){8}"
 )
@@ -105,7 +116,8 @@ def _extract_numeric_prices(prices: list[str]) -> set[int]:
 
 
 def _normalize_bd_phone(raw: str) -> str:
-    digits = re.sub(r"\D+", "", (raw or "").translate(_BN_TO_EN_DIGITS))
+    cleaned = _INVISIBLE_PHONE_CHARS_RE.sub("", raw or "")
+    digits = re.sub(r"\D+", "", cleaned.translate(_BN_TO_EN_DIGITS))
     if digits.startswith("8801") and len(digits) == 13:
         digits = digits[2:]
     if len(digits) == 11 and digits.startswith("01"):
@@ -115,8 +127,9 @@ def _normalize_bd_phone(raw: str) -> str:
 
 def extract_bd_phones(text: str) -> list[tuple[str, str]]:
     """Return list of (raw_match, normalized_11digit_phone) found in text."""
+    cleaned = _INVISIBLE_PHONE_CHARS_RE.sub("", text or "")
     found: list[tuple[str, str]] = []
-    for match in _BD_PHONE_RE.finditer(text or ""):
+    for match in _BD_PHONE_RE.finditer(cleaned):
         raw = match.group(0).strip()
         norm = _normalize_bd_phone(raw)
         if norm:
@@ -165,7 +178,7 @@ def verify_and_sanitize_reply(
                 flags.append("location_corrected")
                 warnings.append(f"Corrected hallucinated location '{wrong_city}' to '{correct_loc}'.")
 
-    # 2b. Verified Phone Number Anti-Hallucination Guard (English & Bengali digits)
+    # 2b. Verified Phone Number Anti-Hallucination Guard (English & Bengali digits, zero-width safe)
     corpus_phones = extract_bd_phones(corpus)
     if corpus_phones:
         verified_norm_set = {norm for _, norm in corpus_phones}
@@ -176,9 +189,11 @@ def verify_and_sanitize_reply(
         if customer_phone_norm:
             verified_norm_set.add(customer_phone_norm)
 
-        reply_phones = extract_bd_phones(text)
+        cleaned_for_phone = _INVISIBLE_PHONE_CHARS_RE.sub("", text)
+        reply_phones = extract_bd_phones(cleaned_for_phone)
         unverified_raws = [raw for raw, norm in reply_phones if norm not in verified_norm_set]
         if unverified_raws:
+            text = cleaned_for_phone
             for bad_raw in dict.fromkeys(unverified_raws):
                 text = text.replace(bad_raw, primary_verified_raw)
             modified = True
@@ -204,7 +219,7 @@ def verify_and_sanitize_reply(
             flags.append("admin_price_enforced")
             warnings.append(f"AI quoted {reply_prices} which conflicted with Admin's locked price '{locked_price_str}'.")
 
-    # 4. Unsafe antibiotic/prescription dosing guard
+    # 4. Unsafe antibiotic, analgesic, NSAID & pediatric medication dosing guard
     if _ANTIBIOTIC_DOSING_RE.search(text):
         if not any(m in text for m in ("ডাক্তার", "চিকিৎসক", "doctor", "পরামর্শ")):
             text = (
@@ -214,6 +229,17 @@ def verify_and_sanitize_reply(
             modified = True
             flags.append("medical_dosing_disclaimer")
             warnings.append("Added doctor consultation disclaimer for medication dosing mention.")
+
+    # 5. Temper absolute medical overpromises (e.g., "100% guarantee", "zero risk")
+    if _MEDICAL_OVERPROMISE_RE.search(text):
+        if "শারীরিক অবস্থার ওপর" not in text:
+            text = (
+                f"{text}\n\n"
+                "বিঃদ্রঃ প্রতিটি রোগীর শারীরিক অবস্থার ওপর ফলাফল ও আরোগ্য নির্ভর করে; বিস্তারিত সরাসরি চিকিৎসকের পরামর্শে নিশ্চিত করা হয়।"
+            )
+            modified = True
+            flags.append("medical_overpromise_tempered")
+            warnings.append("Appended clinical nuance note for absolute medical guarantee wording.")
 
     guardrail_metrics.record(modified=modified, flags=flags)
     return GuardrailResult(safe_text=text, modified=modified, flags=flags, warnings=warnings)
