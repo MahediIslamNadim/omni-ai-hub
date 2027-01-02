@@ -36,7 +36,7 @@ from typing import Any
 
 import httpx
 
-from app import daily_digest, database as _db_mod, delivery_dlq_audit, knowledge_gaps, meta_client, ops_watchdog, processor, telegram_client
+from app import daily_digest, database as _db_mod, delivery_dlq_audit, knowledge_gaps, meta_client, ops_watchdog, processor, search_engine, telegram_client
 
 _db_mod.DEFAULT_SETTINGS.setdefault("telegram_commands_enabled", "true")
 
@@ -165,7 +165,9 @@ def get_command_catalog() -> list[dict[str, str]]:
         {"cmd": "/price_call <on|off|phone>", "en": "Toggle Price Direct-Call Redirect or update phone", "bn": "দাম জানতে কল রিডাইরেক্ট চালু/বন্ধ বা নম্বর বদলান"},
         {"cmd": "/leads", "en": "Show recent 10 captured leads & bookings", "bn": "সাম্প্রতিক ১০টি লিড ও অ্যাপয়েন্টমেন্ট"},
         {"cmd": "/lead <id> <status> [note]", "en": "Update lead status (new/confirmed/completed/cancelled)", "bn": "লিড স্ট্যাটাস আপডেট (confirmed/completed/cancelled)"},
-        {"cmd": "/reply <contact_id> <msg>", "en": "Send direct WhatsApp/Messenger reply & pause AI", "bn": "কাস্টমারকে সরাসরি রিপ্লাই পাঠান ও AI পজ করুন"},
+        {"cmd": "/reply <contact_id> <msg>", "en": "Send direct WhatsApp/Messenger reply (or /shortcut) & pause AI", "bn": "কাস্টমারকে সরাসরি রিপ্লাই (বা /shortcut) পাঠান ও AI পজ করুন"},
+        {"cmd": "/canned [query]", "en": "List or search saved Quick Replies (/shortcuts)", "bn": "সেভ করা কুইক রিপ্লাই (/shortcut) তালিকা দেখুন"},
+        {"cmd": "/search <query>", "en": "Global search across contacts, leads, KB, replies & messages", "bn": "কন্টাক্ট, লিড, নলেজ বেস, রিপ্লাই ও মেসেজ একসাথে খুঁজুন"},
         {"cmd": "/find <name|phone>", "en": "Search contacts by name, phone, or tag", "bn": "নাম, ফোন বা ট্যাগ দিয়ে কাস্টমার খুঁজুন"},
         {"cmd": "/chat <contact_id>", "en": "View recent conversation transcript for a contact", "bn": "নির্দিষ্ট কাস্টমারের সাম্প্রতিক চ্যাট হিস্ট্রি দেখুন"},
         {"cmd": "/health", "en": "Live VPS disk, SQLite, backup & failure health check", "bn": "VPS ডিস্ক, SQLite, ব্যাকআপ ও সিস্টেম হেলথ চেক"},
@@ -193,7 +195,9 @@ def _format_help(business_name: str) -> str:
         "/price_call <on|off|ফোন> — দাম জানতে সরাসরি কল রিডাইরেক্ট নিয়ন্ত্রণ করুন\n"
         "/leads — সাম্প্রতিক ১০টি লিড ও অ্যাপয়েন্টমেন্ট\n"
         "/lead <id> <confirmed|completed|cancelled> [নোট] — লিড স্ট্যাটাস আপডেট করুন\n"
-        "/reply <contact_id> <মেসেজ> — কাস্টমারকে সরাসরি রিপ্লাই পাঠান ও AI পজ করুন\n"
+        "/reply <contact_id> <মেসেজ|/shortcut> — সরাসরি রিপ্লাই (বা /shortcut) পাঠান ও AI পজ করুন\n"
+        "/canned [খোঁজ] — সেভ করা কুইক রিপ্লাই (/shortcut) তালিকা দেখুন\n"
+        "/search <খোঁজ> — কন্টাক্ট, লিড, নলেজ বেস, রিপ্লাই ও মেসেজ একসাথে খুঁজুন\n"
         "/find <নাম|ফোন> — নাম, ফোন বা ট্যাগ দিয়ে কাস্টমার খুঁজুন\n"
         "/chat <contact_id> — নির্দিষ্ট কাস্টমারের সাম্প্রতিক চ্যাট হিস্ট্রি দেখুন\n"
         "/health — VPS ডিস্ক, SQLite, ব্যাকআপ ও সিস্টেম হেলথ চেক\n"
@@ -336,6 +340,7 @@ def _format_gaps(db: Any) -> str:
     return "\n".join(lines)
 
 
+
 def _format_failed(db: Any, limit: int = 10) -> str:
     failed = db.list_failed_messages(limit=200)
     if not failed:
@@ -355,6 +360,7 @@ def _format_failed(db: Any, limit: int = 10) -> str:
         lines.append(f"... আরও {len(failed) - limit}টি ব্যর্থ মেসেজ আছে।")
     lines.append("\nসব রিসেন্ড করতে: /retry_failed | শুধু WhatsApp: /retry_failed whatsapp")
     return "\n".join(lines)
+
 
 
 def _format_find(db: Any, query: str) -> str:
@@ -458,6 +464,67 @@ def _format_health(db: Any) -> str:
     return "\n".join(lines)
 
 
+def _format_search(db: Any, query: str) -> str:
+    data = search_engine.unified_search(db, query, limit=4, include_messages=True)
+    clean_q = data["query"]
+    if data["total"] == 0:
+        return f"🔎 '{clean_q}' দিয়ে কন্টাক্ট, লিড, নলেজ বেস বা মেসেজে কিছু পাওয়া যায়নি।"
+
+    res = data["results"]
+    lines = [f"🔎 গ্লোবাল সার্চ ফলাফল: '{clean_q}' (মোট {data['total']}টি)"]
+
+    if res["contacts"]:
+        lines.append("\n👤 কন্টাক্ট:")
+        for c in res["contacts"]:
+            plat = "WA" if c["platform"] == "whatsapp" else "FB"
+            ai_tag = "⏸️ AI পজ" if c["ai_paused"] else "🤖 AI চালু"
+            lines.append(f"• #{c['id']} {c['display_name']} [{plat} · {ai_tag}] ({c['external_id']})")
+
+    if res["leads"]:
+        lines.append("\n📋 লিড / অর্ডার:")
+        for l in res["leads"]:
+            cname = l["customer_name"] or l["phone"] or "-"
+            prod = f" — {l['product']}" if l["product"] else ""
+            lines.append(f"• Lead #{l['id']} {cname} ({l['phone'] or '-'}) [{l['status']}]{prod}")
+
+    if res["kb"]:
+        lines.append("\n📚 নলেজ বেস:")
+        for k in res["kb"]:
+            lines.append(f"• KB #{k['id']} {k['title']} [{k['category']}]")
+
+    if res["canned_replies"]:
+        lines.append("\n⚡ কুইক রিপ্লাই:")
+        for cr in res["canned_replies"]:
+            lines.append(f"• /{cr['shortcut']} — {cr['title']}: {cr['preview'][:70]}")
+
+    if res["messages"]:
+        lines.append("\n💬 মেসেজ হিস্ট্রি:")
+        for m in res["messages"]:
+            plat = "WA" if m["platform"] == "whatsapp" else "FB"
+            lines.append(f"• #{m['contact_id']} {m['contact_name']} [{plat}]: {m['snippet'][:80]}")
+
+    lines.append("\nচ্যাট দেখতে: /chat <id> | রিপ্লাই: /reply <id> <মেসেজ বা /shortcut>")
+    return "\n".join(lines)
+
+
+def _format_canned(db: Any, query: str = "") -> str:
+    clean_q = (query or "").strip()
+    items = db.list_canned_replies(search=clean_q or None)[:12]
+    if not items:
+        if clean_q:
+            return f"⚡ '{clean_q}' দিয়ে কোনো সেভ করা কুইক রিপ্লাই পাওয়া যায়নি।"
+        return "⚡ এখনো কোনো কুইক রিপ্লাই সেভ করা নেই। ড্যাশবোর্ড Inbox থেকে যোগ করতে পারবেন।"
+
+    header = f"⚡ কুইক রিপ্লাই তালিকা ('{clean_q}' — {len(items)}টি):" if clean_q else f"⚡ সেভ করা কুইক রিপ্লাই ({len(items)}টি):"
+    lines = [header]
+    for cr in items:
+        preview = re.sub(r"\s+", " ", str(cr.get("content") or "")).strip()[:75]
+        used = int(cr.get("usage_count") or 0)
+        lines.append(f"• /{cr['shortcut']} — {cr['title']} (ব্যবহৃত: {used}x)\n  {preview}")
+    lines.append("\nপাঠাতে লিখুন: /reply <contact_id> /<shortcut>")
+    return "\n".join(lines)
+
+
 async def handle_admin_command(
     db: Any,
     text: str,
@@ -479,6 +546,16 @@ async def handle_admin_command(
 
     if cmd == "/health":
         return "health", _format_health(db)
+
+    if cmd == "/search":
+        q = " ".join(args).strip()
+        if len(q) < 2:
+            return "search_invalid", "⚠️ সঠিক ফরম্যাট: /search <খোঁজ> (কমপক্ষে ২ অক্ষর, যেমন: /search কাটখাল)"
+        return "search", _format_search(db, q)
+
+    if cmd == "/canned":
+        q = " ".join(args).strip()
+        return "canned", _format_canned(db, q)
 
     if cmd == "/find":
         query = " ".join(args).strip()
@@ -575,7 +652,24 @@ async def handle_admin_command(
                 "⚠️ সঠিক ফরম্যাট: /reply <contact_id> <মেসেজ> (আইডি দেখতে /paused লিখুন)",
             )
         cid = int(match.group(1))
-        msg_text = match.group(2).strip()[:2000]
+        raw_msg = match.group(2).strip()[:2000]
+        used_canned: dict[str, Any] | None = None
+        if raw_msg.startswith("/") and len(raw_msg.split()) == 1:
+            sc_key = raw_msg.lstrip("/").strip().lower()
+            candidates = db.list_canned_replies(search=sc_key)
+            for item in candidates:
+                if str(item.get("shortcut") or "").strip().lower() == sc_key:
+                    used_canned = item
+                    break
+            if not used_canned:
+                return (
+                    "reply_shortcut_not_found",
+                    f"❌ কুইক রিপ্লাই '/{sc_key}' খুঁজে পাওয়া যায়নি। সব শর্টকাট দেখতে /canned লিখুন।",
+                )
+            msg_text = str(used_canned.get("content") or "").strip()[:2000]
+        else:
+            msg_text = raw_msg
+
         contact = db.get_contact(cid)
         if not contact:
             return "reply_not_found", f"❌ Contact #{cid} খুঁজে পাওয়া যায়নি।"
@@ -609,6 +703,10 @@ async def handle_admin_command(
                 external_msg_id=ext_id,
             )
             db.set_contact_ai_paused(cid, True)
+            sc_note = ""
+            if used_canned is not None:
+                db.increment_canned_reply_usage(int(used_canned["id"]))
+                sc_note = f"\n⚡ কুইক রিপ্লাই /{used_canned['shortcut']} ব্যবহৃত হয়েছে"
             db.add_webhook_log(
                 plat,
                 "telegram_cmd_reply",
@@ -617,7 +715,7 @@ async def handle_admin_command(
             )
             return (
                 "reply_sent",
-                f"✅ {plat.upper()} রিপ্লাই পাঠানো হয়েছে: Contact #{cid} ({name})\n"
+                f"✅ {plat.upper()} রিপ্লাই পাঠানো হয়েছে: Contact #{cid} ({name}){sc_note}\n"
                 f"⏸️ এই চ্যাটের AI পজ করা হয়েছে (চালু করতে: /resume {cid})",
             )
         except Exception as exc:
