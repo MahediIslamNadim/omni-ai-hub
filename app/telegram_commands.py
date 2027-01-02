@@ -36,7 +36,7 @@ from typing import Any
 
 import httpx
 
-from app import backup_manager, business_hours, daily_digest, database as _db_mod, delivery_dlq_audit, knowledge_gaps, meta_client, ops_watchdog, processor, search_engine, telegram_client
+from app import auth_audit, backup_manager, business_hours, daily_digest, database as _db_mod, delivery_dlq_audit, knowledge_gaps, llm_telemetry, meta_client, ops_watchdog, processor, quota_guard, reply_cache, search_engine, telegram_client, webhook_telemetry, weekly_report
 
 _db_mod.DEFAULT_SETTINGS.setdefault("telegram_commands_enabled", "true")
 
@@ -182,6 +182,10 @@ def get_command_catalog() -> list[dict[str, str]]:
         {"cmd": "/dismiss <id>", "en": "Dismiss an irrelevant Knowledge Gap", "bn": "অপ্রয়োজনীয় Knowledge Gap বাদ দিন"},
         {"cmd": "/kb <title> | <answer>", "en": "Add a verified FAQ directly to Knowledge Base", "bn": "নতুন FAQ সরাসরি Knowledge Base-এ যোগ করুন"},
         {"cmd": "/ai_on / /ai_off", "en": "Global AI auto-reply master switch", "bn": "গ্লোবাল AI চালু বা বন্ধ করুন"},
+        {"cmd": "/ai_stats [hours]", "en": "LLM latency, fallback rate, FAQ cache & daily quota stats", "bn": "AI ল্যাটেন্সি, ফলব্যাক, FAQ ক্যাশ ও দৈনিক কোটা রিপোর্ট"},
+        {"cmd": "/security [hours]", "en": "RBAC users, revoked sessions & webhook auth/5xx audit", "bn": "RBAC ইউজার, সিকিউরিটি ও ওয়েবহুক এরর অডিট"},
+        {"cmd": "/cache_clear", "en": "Clear in-memory Semantic FAQ Reply Cache", "bn": "মেমরি FAQ রিপ্লাই ক্যাশ ক্লিয়ার করুন"},
+        {"cmd": "/weekly", "en": "Get 7-day Bengali Executive Weekly Report immediately", "bn": "গত ৭ দিনের সাপ্তাহিক এক্সিকিউটিভ রিপোর্ট দেখুন"},
         {"cmd": "/digest", "en": "Send today's Executive Digest immediately", "bn": "আজকের ডেইলি ডাইজেস্ট এখনই পাঠান"},
     ]
 
@@ -217,6 +221,10 @@ def _format_help(business_name: str) -> str:
         "/kb <শিরোনাম> | <উত্তর> — নতুন FAQ সরাসরি Knowledge Base-এ যোগ করুন\n"
         "/ai_on — গ্লোবাল AI চালু করুন\n"
         "/ai_off — গ্লোবাল AI বন্ধ করুন\n"
+        "/ai_stats [ঘণ্টা] — AI ল্যাটেন্সি, ফলব্যাক, FAQ ক্যাশ ও দৈনিক কোটা রিপোর্ট\n"
+        "/security [ঘণ্টা] — RBAC ইউজার, সিকিউরিটি ও ওয়েবহুক এরর অডিট\n"
+        "/cache_clear — মেমরি FAQ রিপ্লাই ক্যাশ ক্লিয়ার করুন\n"
+        "/weekly — গত ৭ দিনের সাপ্তাহিক এক্সিকিউটিভ রিপোর্ট দেখুন\n"
         "/digest — আজকের ডেইলি ডাইজেস্ট এখনই পাঠান"
     )
 
@@ -582,6 +590,62 @@ def _format_backups(db: Any) -> str:
         ts = str(b.get("created_at") or "")[:19].replace("T", " ")
         lines.append(f"• {b['filename']} ({kb} KB · {ts})")
     lines.append("\nনতুন ব্যাকআপ নিতে লিখুন: /backup now")
+    return "\n".join(lines)
+
+
+def _status_badge(status: str) -> str:
+    low = str(status or "ok").strip().lower()
+    if low in ("ok", "healthy", "pass"):
+        return "✅ OK"
+    if low in ("warn", "warning", "degraded"):
+        return "⚠️ WARN"
+    return "❌ ALERT"
+
+
+def _format_ai_stats(db: Any, cfg: dict[str, Any], window_hours: int = 24) -> str:
+    hrs = max(1, min(168, int(window_hours)))
+    slo = llm_telemetry.compute_llm_slo_report(db, window_hours=hrs)
+    cache_snap = reply_cache.faq_reply_cache.snapshot()
+    quota_snap = quota_guard.daily_quota_guard.snapshot(cfg)
+    lat = slo.get("latency_ms") or {}
+    req_lim = quota_snap.get("request_limit") or 0
+    tok_lim = quota_snap.get("token_limit") or 0
+    req_str = f"{quota_snap.get('requests_used', 0)}/{req_lim}" if req_lim else f"{quota_snap.get('requests_used', 0)} (∞)"
+    tok_str = f"{quota_snap.get('tokens_used', 0)}/{tok_lim}" if tok_lim else f"{quota_snap.get('tokens_used', 0)} (∞)"
+
+    lines = [
+        f"⚡ [AI TELEMETRY — গত {hrs} ঘণ্টা] {_status_badge(slo.get('status', 'ok'))}",
+        f"মোট LLM কল: {slo.get('total_calls', 0)} | ফলব্যাক: {slo.get('fallback_rate_pct', 0)}% | এরর: {slo.get('error_rate_pct', 0)}%",
+        f"ল্যাটেন্সি (p50 / p95): {lat.get('p50', 0)}ms / {lat.get('p95', 0)}ms | টোকেন: {slo.get('total_tokens', 0)}",
+        f"FAQ ক্যাশ: {cache_snap.get('active_entries', 0)} এন্ট্রি | হিট: {cache_snap.get('hits', 0)} ({cache_snap.get('hit_rate_pct', 0)}%) | সাশ্রয়: {cache_snap.get('tokens_saved', 0)} টোকেন",
+        f"আজকের কোটা: রিকোয়েস্ট {req_str} | টোকেন {tok_str} | ব্লকড: {quota_snap.get('blocked_requests', 0)}",
+    ]
+    if slo.get("fix_hint"):
+        lines.append(f"💡 পরামর্শ: {slo['fix_hint']}")
+    lines.append("\nক্যাশ মুছতে: /cache_clear")
+    return "\n".join(lines)
+
+
+def _format_security(db: Any, window_hours: int = 24) -> str:
+    hrs = max(1, min(168, int(window_hours)))
+    rbac = auth_audit.audit_rbac_and_sessions(db)
+    wh = webhook_telemetry.audit_webhook_traffic(db, window_hours=hrs)
+    m = rbac.get("metrics") or {}
+    issues = rbac.get("issues") or []
+
+    lines = [
+        f"🛡️ [SECURITY & WEBHOOK AUDIT — গত {hrs} ঘণ্টা]",
+        f"RBAC স্ট্যাটাস: {_status_badge(rbac.get('status', 'ok'))} | Admin: {m.get('active_admins', 0)} | Agent: {m.get('active_agents', 0)} | Inactive: {m.get('inactive_users', 0)}",
+        f"দুর্বল হ্যাশ: {m.get('weak_hash_count', 0)} | বাতিল সেশন: {m.get('revoked_tokens_total', 0)}",
+        f"ওয়েবহুক: {_status_badge(wh.get('status', 'ok'))} | মোট: {wh.get('total_events', 0)} | 401/403: {wh.get('auth_failures_401_403', 0)} | 429: {wh.get('rate_limited_429', 0)} | 5xx: {wh.get('server_errors_5xx', 0)}",
+    ]
+    if issues:
+        lines.append("⚠️ নিরাপত্তা সতর্কতা:")
+        for item in issues[:3]:
+            msg = item.get("message") if isinstance(item, dict) else str(item)
+            lines.append(f"• {msg}")
+    if wh.get("fix_hint"):
+        lines.append(f"💡 ওয়েবহুক পরামর্শ: {wh['fix_hint']}")
     return "\n".join(lines)
 
 
@@ -1128,6 +1192,28 @@ async def handle_admin_command(
         if new_val == "true":
             return "ai_on", "✅ গ্লোবাল AI অটো-রিপ্লাই চালু করা হয়েছে।"
         return "ai_off", "⛔ গ্লোবাল AI অটো-রিপ্লাই বন্ধ (OFF) করা হয়েছে।"
+
+    if cmd == "/ai_stats":
+        hrs = int(args[0]) if args and args[0].isdigit() else 24
+        return "ai_stats", _format_ai_stats(db, cfg, window_hours=hrs)
+
+    if cmd == "/security":
+        hrs = int(args[0]) if args and args[0].isdigit() else 24
+        return "security", _format_security(db, window_hours=hrs)
+
+    if cmd == "/cache_clear":
+        cleared = reply_cache.faq_reply_cache.invalidate_all()
+        db.add_webhook_log(
+            "system",
+            "telegram_cmd_cache_clear",
+            200,
+            f"Admin cleared {cleared} cached FAQ replies via Telegram",
+        )
+        return "cache_clear", f"🧹 Semantic FAQ রিপ্লাই ক্যাশ ক্লিয়ার করা হয়েছে ({cleared}টি এন্ট্রি মুছে ফেলা হয়েছে)।"
+
+    if cmd == "/weekly":
+        metrics = weekly_report.collect_weekly_metrics(db)
+        return "weekly", weekly_report.format_weekly_report_bn(metrics, business_name)
 
     if cmd == "/digest":
         res = await daily_digest.send_daily_digest_if_due(db, force=True)
