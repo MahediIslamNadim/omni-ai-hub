@@ -1,8 +1,9 @@
-"""Global Secret-Redacting Logging Shield & Correlation Context (v2.26.9).
+"""Global Secret-Redacting Logging Shield & Correlation Context (v2.26.49).
 
 Prevents accidental leakage of API keys, Meta/WhatsApp access tokens, Telegram
-bot tokens, Bearer headers, and query-string secrets into systemd journald or
-application log files across omni_ai_hub, uvicorn, and httpx loggers.
+bot tokens, Bearer headers, query-string secrets, and ANSI terminal-injection
+sequences into systemd journald or application log files across omni_ai_hub,
+uvicorn, and httpx loggers — including live `exc_info` tracebacks.
 """
 
 from __future__ import annotations
@@ -13,11 +14,13 @@ import logging
 import re
 import secrets
 import threading
+import traceback
 from typing import Any, Iterator
 
 from app.security import redact_secrets
 
 _SAFE_REQ_ID_RE = re.compile(r"^[A-Za-z0-9._\-]{4,64}$")
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
 request_id_var: ContextVar[str] = ContextVar("omni_request_id", default="-")
 
@@ -30,6 +33,12 @@ DEFAULT_PROTECTED_LOGGERS: tuple[str, ...] = (
     "httpx",
     "httpcore",
 )
+
+
+def _scrub_log_text(text: str) -> str:
+    """Redact secrets and strip ANSI terminal-control escape sequences."""
+    cleaned = _ANSI_ESCAPE_RE.sub("", text)
+    return redact_secrets(cleaned)
 
 
 def generate_request_id() -> str:
@@ -104,13 +113,13 @@ log_shield_metrics = LogShieldMetrics()
 
 
 def _redact_value(val: Any) -> tuple[Any, bool]:
-    """Redact secrets inside a log value; returns (possibly_redacted_val, was_changed)."""
+    """Redact secrets and ANSI escapes inside a log value; returns (val, was_changed)."""
     if isinstance(val, str):
-        cleaned = redact_secrets(val)
+        cleaned = _scrub_log_text(val)
         return cleaned, cleaned != val
     if isinstance(val, Exception):
         raw = str(val)
-        cleaned = redact_secrets(raw)
+        cleaned = _scrub_log_text(raw)
         if cleaned != raw:
             return cleaned, True
         return val, False
@@ -118,13 +127,13 @@ def _redact_value(val: Any) -> tuple[Any, bool]:
 
 
 class SecretRedactingLogFilter(logging.Filter):
-    """Logging filter that scrubs secrets from messages, format args, and exc_text."""
+    """Logging filter that scrubs secrets and ANSI escapes from messages, args, exc_info, and exc_text."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         changed = False
 
         if isinstance(record.msg, str):
-            new_msg = redact_secrets(record.msg)
+            new_msg = _scrub_log_text(record.msg)
             if new_msg != record.msg:
                 record.msg = new_msg
                 changed = True
@@ -158,8 +167,20 @@ class SecretRedactingLogFilter(logging.Filter):
                     record.args = nv
                     changed = True
 
+        # Format and scrub live exc_info tracebacks before handlers print raw secrets
+        if record.exc_info and not record.exc_text:
+            try:
+                formatted_tb = "".join(traceback.format_exception(*record.exc_info)).rstrip("\n")
+                scrubbed_tb = _scrub_log_text(formatted_tb)
+                if scrubbed_tb != formatted_tb:
+                    record.exc_text = scrubbed_tb
+                    record.exc_info = None
+                    changed = True
+            except Exception:
+                pass
+
         if isinstance(record.exc_text, str) and record.exc_text:
-            new_exc = redact_secrets(record.exc_text)
+            new_exc = _scrub_log_text(record.exc_text)
             if new_exc != record.exc_text:
                 record.exc_text = new_exc
                 changed = True

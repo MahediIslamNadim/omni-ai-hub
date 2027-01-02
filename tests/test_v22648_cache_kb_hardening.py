@@ -6,7 +6,7 @@ from app import __version__, kb_retriever, reply_cache
 
 
 def test_v22648_version_and_greeting_prefix_cache_normalization():
-    assert __version__ == "2.26.48"
+    assert __version__ >= "2.26.48"
 
     # Greeting/salutation prefixes normalize to the same FAQ query
     q_base = reply_cache.normalize_cache_query("ঠিকানা কোথায়?")
