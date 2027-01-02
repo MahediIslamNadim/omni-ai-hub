@@ -36,7 +36,7 @@ from typing import Any
 
 import httpx
 
-from app import daily_digest, database as _db_mod, delivery_dlq_audit, knowledge_gaps, meta_client, processor, telegram_client
+from app import daily_digest, database as _db_mod, delivery_dlq_audit, knowledge_gaps, meta_client, ops_watchdog, processor, telegram_client
 
 _db_mod.DEFAULT_SETTINGS.setdefault("telegram_commands_enabled", "true")
 
@@ -166,6 +166,9 @@ def get_command_catalog() -> list[dict[str, str]]:
         {"cmd": "/leads", "en": "Show recent 10 captured leads & bookings", "bn": "সাম্প্রতিক ১০টি লিড ও অ্যাপয়েন্টমেন্ট"},
         {"cmd": "/lead <id> <status> [note]", "en": "Update lead status (new/confirmed/completed/cancelled)", "bn": "লিড স্ট্যাটাস আপডেট (confirmed/completed/cancelled)"},
         {"cmd": "/reply <contact_id> <msg>", "en": "Send direct WhatsApp/Messenger reply & pause AI", "bn": "কাস্টমারকে সরাসরি রিপ্লাই পাঠান ও AI পজ করুন"},
+        {"cmd": "/find <name|phone>", "en": "Search contacts by name, phone, or tag", "bn": "নাম, ফোন বা ট্যাগ দিয়ে কাস্টমার খুঁজুন"},
+        {"cmd": "/chat <contact_id>", "en": "View recent conversation transcript for a contact", "bn": "নির্দিষ্ট কাস্টমারের সাম্প্রতিক চ্যাট হিস্ট্রি দেখুন"},
+        {"cmd": "/health", "en": "Live VPS disk, SQLite, backup & failure health check", "bn": "VPS ডিস্ক, SQLite, ব্যাকআপ ও সিস্টেম হেলথ চেক"},
         {"cmd": "/gaps", "en": "List open unanswered Knowledge Gaps", "bn": "উত্তরহীন ওপেন Knowledge Gaps তালিকা"},
         {"cmd": "/teach <id> <answer>", "en": "Resolve a Knowledge Gap and save to KB", "bn": "গ্যাপের উত্তর সরাসরি Knowledge Base-এ যোগ করুন"},
         {"cmd": "/dismiss <id>", "en": "Dismiss an irrelevant Knowledge Gap", "bn": "অপ্রয়োজনীয় Knowledge Gap বাদ দিন"},
@@ -191,6 +194,9 @@ def _format_help(business_name: str) -> str:
         "/leads — সাম্প্রতিক ১০টি লিড ও অ্যাপয়েন্টমেন্ট\n"
         "/lead <id> <confirmed|completed|cancelled> [নোট] — লিড স্ট্যাটাস আপডেট করুন\n"
         "/reply <contact_id> <মেসেজ> — কাস্টমারকে সরাসরি রিপ্লাই পাঠান ও AI পজ করুন\n"
+        "/find <নাম|ফোন> — নাম, ফোন বা ট্যাগ দিয়ে কাস্টমার খুঁজুন\n"
+        "/chat <contact_id> — নির্দিষ্ট কাস্টমারের সাম্প্রতিক চ্যাট হিস্ট্রি দেখুন\n"
+        "/health — VPS ডিস্ক, SQLite, ব্যাকআপ ও সিস্টেম হেলথ চেক\n"
         "/gaps — উত্তরহীন ওপেন Knowledge Gaps তালিকা\n"
         "/teach <id> <উত্তর> — গ্যাপের উত্তর সরাসরি Knowledge Base-এ যোগ করুন\n"
         "/dismiss <id> — অপ্রয়োজনীয় Knowledge Gap বাদ দিন\n"
@@ -351,6 +357,107 @@ def _format_failed(db: Any, limit: int = 10) -> str:
     return "\n".join(lines)
 
 
+def _format_find(db: Any, query: str) -> str:
+    q = (query or "").strip()
+    if len(q) < 2:
+        return "⚠️ কমপক্ষে ২ অক্ষর লিখে খুঁজুন। উদাহরণ: /find Rahim অথবা /find 01711"
+    contacts = db.list_contacts(search=q, limit=10)
+    if not contacts:
+        return f"🔍 '{q}' দিয়ে কোনো কাস্টমার পাওয়া যায়নি।"
+    lines = [f"🔍 '{q}' — পাওয়া গেছে {len(contacts)} জন কাস্টমার:"]
+    for c in contacts:
+        plat = str(c.get("platform") or "whatsapp").upper()
+        name = c.get("display_name") or c.get("external_id") or f"Contact #{c['id']}"
+        ext = c.get("external_id") or "-"
+        ai_tag = "⏸️ Paused" if c.get("ai_paused") else "🤖 AI ON"
+        cnt = int(c.get("message_count") or 0)
+        last_msg = re.sub(r"\s+", " ", str(c.get("last_message") or "")).strip()[:40]
+        preview = f' — "{last_msg}"' if last_msg else ""
+        lines.append(f"• #{c['id']} [{plat}] {name} ({ext}) [{ai_tag}, {cnt} msg]{preview}")
+    lines.append("\nচ্যাট দেখতে: /chat <id> | রিপ্লাই: /reply <id> <মেসেজ>")
+    return "\n".join(lines)
+
+
+def _format_chat(db: Any, contact_id: int, limit: int = 6) -> str:
+    contact = db.get_contact(contact_id)
+    if not contact:
+        return f"❌ Contact #{contact_id} খুঁজে পাওয়া যায়নি।"
+    plat = str(contact.get("platform") or "whatsapp").upper()
+    name = contact.get("display_name") or contact.get("external_id") or f"#{contact_id}"
+    ext = contact.get("external_id") or "-"
+    ai_tag = "⏸️ Paused" if contact.get("ai_paused") else "🤖 AI ON"
+    tags = (contact.get("tags") or "").strip()
+    notes = (contact.get("notes") or "").strip()
+    header = [f"💬 Contact #{contact_id} — {name} ({plat} | {ext}) [{ai_tag}]"]
+    if tags:
+        header.append(f"🏷️ Tags: {tags[:80]}")
+    if notes:
+        clean_notes = re.sub(r"\s+", " ", notes)[:100]
+        header.append(f"📝 Notes: {clean_notes}")
+
+    bounded = max(1, min(12, int(limit)))
+    msgs = db.get_contact_messages(contact_id, limit=bounded)
+    if not msgs:
+        header.append("(এখনো কোনো মেসেজ নেই)")
+    else:
+        header.append(f"— সর্বশেষ {len(msgs)}টি মেসেজ —")
+        for m in msgs:
+            direction = str(m.get("direction") or "")
+            sender = str(m.get("sender_type") or "")
+            if direction == "inbound":
+                icon = "👤 কাস্টমার"
+            elif sender == "human":
+                icon = "👨‍⚕️ অ্যাডমিন"
+            else:
+                icon = "🤖 AI"
+            body = re.sub(r"\s+", " ", str(m.get("content") or "")).strip()[:120]
+            fail_tag = " [❌ failed]" if str(m.get("status") or "") == "failed" else ""
+            header.append(f"{icon}: {body}{fail_tag}")
+    header.append(f"\nরিপ্লাই: /reply {contact_id} <মেসেজ> | AI টগল: /pause {contact_id} বা /resume {contact_id}")
+    return "\n".join(header)
+
+
+def _format_health(db: Any) -> str:
+    rep = ops_watchdog.collect_vps_health_report(db)
+    overall = "✅ HEALTHY" if rep.get("status") == "healthy" else "⚠️ DEGRADED"
+    sq = rep.get("sqlite") or {}
+    dk = rep.get("disk") or {}
+    bk = rep.get("backups") or {}
+    fails = int(rep.get("outbound_failures_60m") or 0)
+    issues = rep.get("active_issues") or {}
+
+    integrity = "✅ OK" if sq.get("integrity_ok") else "❌ FAIL"
+    db_mb = sq.get("db_size_mb", 0)
+    wal_mb = sq.get("wal_size_mb", 0)
+    used_pct = dk.get("used_pct")
+    free_gb = dk.get("free_gb")
+    disk_line = (
+        f"ডিস্ক: {used_pct}% ব্যবহৃত ({free_gb} GB খালি)"
+        if used_pct is not None and free_gb is not None
+        else "ডিস্ক: তথ্য পাওয়া যায়নি"
+    )
+    bk_cnt = int(bk.get("count") or 0)
+    bk_age = bk.get("latest_age_hours")
+    bk_line = (
+        f"ব্যাকআপ: {bk_cnt}টি (সর্বশেষ {bk_age} ঘণ্টা আগে)"
+        if bk_cnt > 0 and bk_age is not None
+        else f"ব্যাকআপ: {bk_cnt}টি"
+    )
+    lines = [
+        f"🩺 [VPS HEALTH] {overall}",
+        f"SQLite: {integrity} | DB: {db_mb} MB | WAL: {wal_mb} MB",
+        disk_line,
+        bk_line,
+        f"গত ৬০ মি. ব্যর্থ আউটবাউন্ড: {fails}টি",
+    ]
+    if issues:
+        lines.append("⚠️ সক্রিয় সতর্কতা:")
+        for key, info in list(issues.items())[:3]:
+            msg = info.get("message") if isinstance(info, dict) else str(info)
+            lines.append(f"• [{key}] {msg}")
+    return "\n".join(lines)
+
+
 async def handle_admin_command(
     db: Any,
     text: str,
@@ -369,6 +476,22 @@ async def handle_admin_command(
 
     if cmd == "/status":
         return "status", _format_status(db, cfg)
+
+    if cmd == "/health":
+        return "health", _format_health(db)
+
+    if cmd == "/find":
+        query = " ".join(args).strip()
+        if len(query) < 2:
+            return "find_invalid", "⚠️ কমপক্ষে ২ অক্ষর লিখে খুঁজুন। উদাহরণ: /find Rahim অথবা /find 01711"
+        return "find", _format_find(db, query)
+
+    if cmd == "/chat":
+        if not args or not args[0].isdigit():
+            return "chat_invalid", "⚠️ সঠিক ফরম্যাট: /chat <contact_id> [সংখ্যা] (আইডি দেখতে /find বা /paused লিখুন)"
+        cid = int(args[0])
+        lim = int(args[1]) if len(args) > 1 and args[1].isdigit() else 6
+        return "chat", _format_chat(db, cid, limit=lim)
 
     if cmd == "/paused":
         return "paused", _format_paused(db, cfg)

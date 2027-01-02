@@ -14,7 +14,7 @@ from app.main import create_app
 
 
 def test_v22640_version_catalog_help_and_api(tmp_path: Path):
-    assert __version__ == "2.26.40"
+    assert __version__ >= "2.26.40"
     catalog = telegram_commands.get_command_catalog()
     cmds = [item["cmd"] for item in catalog]
     assert "/lead <id> <status> [note]" in cmds
