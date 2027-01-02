@@ -1,16 +1,20 @@
-"""Deterministic Bengali/Banglish/English Auto Human Handoff detector (v2.26.6)."""
+"""Deterministic Bengali/Banglish/English Auto Human Handoff detector (v2.26.47)."""
 
 from __future__ import annotations
 
+import re
 import threading
 import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
+_INVISIBLE_CHARS_RE = re.compile(r"[\u200b\u200c\u200d\u2060\ufeff]")
+
 
 def _normalize_text(text: str) -> str:
-    """Normalize case and Bengali Unicode NFC + nukta variants (ড়/ঢ়/য়)."""
-    norm = unicodedata.normalize("NFC", text or "")
+    """Normalize case, strip invisible zero-width chars, and unify Bengali NFC + nukta variants (ড়/ঢ়/য়)."""
+    cleaned = _INVISIBLE_CHARS_RE.sub("", text or "")
+    norm = unicodedata.normalize("NFC", cleaned)
     norm = (
         norm.replace("\u09a1\u09bc", "\u09dc")
         .replace("\u09a2\u09bc", "\u09dd")
@@ -104,6 +108,7 @@ _MEDICAL_URGENT_KEYWORDS = (
     "রক্তপাত",
     "রক্ত পড়ছে",
     "রক্ত বের হচ্ছে",
+    "রক্ত জমাট",
     "ইনফেকশন",
     "পুঁজ",
     "পুজ বের",
@@ -115,6 +120,15 @@ _MEDICAL_URGENT_KEYWORDS = (
     "রিং খুলে",
     "রিং আটকে",
     "সেলাই খুলে",
+    "ব্যান্ডেজ খুলে",
+    "ড্রেসিং খুলে",
+    "প্রস্রাব আটকে",
+    "প্রস্রাব হচ্ছে না",
+    "প্রস্রাব করতে পারছে না",
+    "কালো হয়ে গেছে",
+    "নীল হয়ে গেছে",
+    "ফোস্কা",
+    "অ্যালার্জি",
     "জ্বর এসেছে",
     "ওষুধের ডোজ",
     "কোন ওষুধ",
@@ -128,6 +142,9 @@ _MEDICAL_URGENT_KEYWORDS = (
     "pus",
     "swelling",
     "severe pain",
+    "cannot urinate",
+    "urine blocked",
+    "allergy",
     "prescription",
     "dosage",
     "post-op",
@@ -137,11 +154,17 @@ _MEDICAL_URGENT_KEYWORDS = (
     "doctor dekhate",
     "rokto porche",
     "rokto ber hocche",
+    "rokto jomat",
     "fule geche",
     "beshi betha",
     "tibro betha",
     "ring khule",
     "selai khule",
+    "bandage khule",
+    "dressing khule",
+    "prosrab atke",
+    "prosrab hocche na",
+    "kalo hoye geche",
     "puj ber hocche",
     "jor esheche",
 )
@@ -191,6 +214,17 @@ class HandoffTrigger:
     category: str  # "medical_urgent" | "human_request" | "refund_dispute" | "angry_escalation" | "custom_keyword"
     matched_keyword: str
     reason: str
+
+
+def get_handoff_priority(trigger: HandoffTrigger | None) -> str:
+    """Return triage priority label ('P0-URGENT', 'P1-HIGH', 'P2-NORMAL', or 'NONE')."""
+    if trigger is None:
+        return "NONE"
+    if trigger.category == "medical_urgent":
+        return "P0-URGENT"
+    if trigger.category in ("angry_escalation", "refund_dispute"):
+        return "P1-HIGH"
+    return "P2-NORMAL"
 
 
 def _parse_custom_keywords(raw: str) -> list[str]:

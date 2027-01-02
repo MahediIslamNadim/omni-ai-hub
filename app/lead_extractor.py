@@ -1,4 +1,4 @@
-"""Deterministic Bengali/Banglish/English Order & Lead extractor for customer chats."""
+"""Deterministic Bengali/Banglish/English Order & Lead extractor for customer chats (v2.26.47)."""
 
 from __future__ import annotations
 
@@ -7,9 +7,13 @@ from dataclasses import dataclass
 from typing import Any
 
 _BENGALI_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
+_INVISIBLE_CHARS_RE = re.compile(r"[\u200b\u200c\u200d\u2060\ufeff]")
 
-# Bangladesh mobile numbers (013-019, optional +880/880, optional spaces/hyphens) or international +...
-_BD_PHONE_RE = re.compile(r"(?:\+?88[\s-]?)?(01[3-9](?:[\s-]?\d){8})\b")
+# Bangladesh mobile numbers (013-019, optional +880/880/+88/88, optional spaces/hyphens/dots/parens) or international +...
+_BD_PHONE_RE = re.compile(
+    r"(?:\+?88[\s.\-]?)?\(?(01[3-9])\)?(?:[\s.\-]?\d){8}\b"
+    r"|(?:\+?880[\s.\-]?)\(?(1[3-9])\)?(?:[\s.\-]?\d){8}\b"
+)
 _INTL_PHONE_RE = re.compile(r"(?<!\d)(\+\d{1,3}[\s-]?\d{7,12})\b")
 
 _ORDER_KEYWORDS = (
@@ -49,17 +53,26 @@ _APPOINTMENT_KEYWORDS = (
     "circumcision",
     "ডিভাইস",
     "কসমেটিক",
+    "musolmani",
+    "musalmani",
+    "khotna",
+    "khatna",
+    "sunnote khotna",
+    "device khotna",
+    "cosmetic khotna",
 )
 
 _AGE_PATTERN = re.compile(
-    r"(?:বয়স|বয়স|age)\s*[:=\-]?\s*(\d{1,2}\s*(?:বছর|মাস|দিন|years?|yrs?|months?|mos?)|[০-৯]{1,2}\s*(?:বছর|মাস|দিন))"
-    r"|(\b\d{1,2}\s*(?:বছর|মাস|years?|yrs?|months?)\b)",
+    r"(?:বয়স|বয়স|age|boyosh|boyos|boish)\s*[:=\-]?\s*"
+    r"(\d{1,2}\s*(?:বছর|মাস|দিন|years?|yrs?|months?|mos?|bochor|bosor|mash|mas|din)|[০-৯]{1,2}\s*(?:বছর|মাস|দিন))"
+    r"|(\b\d{1,2}\s*(?:বছর|মাস|years?|yrs?|months?|bochor|bosor|mash|mas)\b)",
     re.IGNORECASE,
 )
 
 _DATE_HINT_PATTERN = re.compile(
     r"(শুক্রবার|শনিবার|রবিবার|সোমবার|মঙ্গলবার|বুধবার|বৃহস্পতিবার|আগামীকাল|কালকে|পরশু|আজকে|"
     r"friday|saturday|sunday|monday|tuesday|wednesday|thursday|tomorrow|today|"
+    r"shukrobar|shonibar|robibar|sombar|mongolbar|budhbar|brihoshpotibar|agamikal|kalke|porshu|ajke|"
     r"\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b)",
     re.IGNORECASE,
 )
@@ -77,16 +90,19 @@ _LEAD_KEYWORDS = (
     "phone",
     "mobile",
     "number",
+    "namber",
+    "call den",
+    "jogajog",
 )
 
 _NAME_PATTERNS = [
-    re.compile(r"(?:^|[\n,;])\s*(?:নাম|name|customer\s*name)\s*[:=\-]\s*([^\n,;]{2,60})", re.IGNORECASE),
-    re.compile(r"(?:আমার\s+নাম|my\s+name\s+is)\s+([^\n,;.।]{2,50})", re.IGNORECASE),
+    re.compile(r"(?:^|[\n,;])\s*(?:নাম|name|customer\s*name|nam)\s*[:=\-]\s*([^\n,;]{2,60})", re.IGNORECASE),
+    re.compile(r"(?:আমার\s+নাম|my\s+name\s+is|amar\s+nam)\s+([^\n,;.।]{2,50})", re.IGNORECASE),
 ]
 
 _ADDRESS_PATTERNS = [
     re.compile(
-        r"(?:^|[\n;])\s*(?:ঠিকানা|address|location|delivery\s*address|বাসা|এলাকা)\s*[:=\-]\s*([^\n;]{3,160})",
+        r"(?:^|[\n;])\s*(?:ঠিকানা|address|location|delivery\s*address|বাসা|এলাকা|thikana|gram)\s*[:=\-]\s*([^\n;]{3,160})",
         re.IGNORECASE,
     ),
 ]
@@ -141,13 +157,35 @@ _ADDRESS_HINTS = (
     "কিশোরগঞ্জ",
     "kishoreganj",
     "ইটনা",
+    "itna",
     "অষ্টগ্রাম",
+    "austagram",
+    "astagram",
     "নিকলী",
+    "nikli",
     "করিমগঞ্জ",
+    "karimganj",
     "বাজিতপুর",
+    "bajitpur",
     "ভৈরব",
+    "bhairab",
+    "কদমচাল",
+    "kodomchal",
+    "কটিয়াদী",
+    "কটিয়াদী",
+    "katiadi",
+    "হোসেনপুর",
+    "hossainpur",
+    "পাকুন্দিয়া",
+    "পাকুন্দিয়া",
+    "pakundia",
+    "তাড়াইল",
+    "তাড়াইল",
+    "tarail",
     "উপজেলা",
+    "upazila",
     "গ্রাম",
+    "gram",
 )
 
 
@@ -162,14 +200,17 @@ class ExtractedLead:
 
 
 def normalize_digits(text: str) -> str:
-    return (text or "").translate(_BENGALI_DIGITS)
+    cleaned = _INVISIBLE_CHARS_RE.sub("", text or "")
+    return cleaned.translate(_BENGALI_DIGITS)
 
 
 def extract_phone(text: str) -> str:
     normalized = normalize_digits(text)
     bd_match = _BD_PHONE_RE.search(normalized)
     if bd_match:
-        digits = re.sub(r"[\s-]+", "", bd_match.group(1))
+        digits = re.sub(r"\D+", "", bd_match.group(0))
+        if digits.startswith("8801") and len(digits) == 13:
+            digits = digits[2:]
         if len(digits) == 11 and digits.startswith("01"):
             return digits
     intl_match = _INTL_PHONE_RE.search(normalized)
@@ -270,12 +311,11 @@ def extract_lead_from_chat(
 
     if has_appointment_intent:
         parts = [product or "ডিভাইস কসমেটিক মুসলমানি"]
-        if child_age:
+        if child_age and "বয়স:" not in parts[0]:
             parts.append(f"বয়স: {child_age}")
-        if preferred_date:
+        if preferred_date and "তারিখ:" not in parts[0]:
             parts.append(f"তারিখ: {preferred_date}")
         product = " | ".join(parts)
-
     if not phone and not has_lead_intent and not has_order_intent and not has_appointment_intent:
         return None
 
