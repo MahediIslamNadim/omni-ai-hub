@@ -2,7 +2,8 @@
 
 Pure Python stdlib implementation designed for single-instance Ubuntu VPS
 deployments (venv + systemd + Nginx/Cloudflare) with strict bounded memory,
-validated proxy IP extraction, progressive lockout backoff, and rate-limit telemetry.
+anti-spoofing right-to-left proxy IP extraction, progressive lockout backoff,
+and rate-limit/brute-force telemetry.
 """
 
 from __future__ import annotations
@@ -11,9 +12,12 @@ import ipaddress
 import threading
 import time
 from collections import deque
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from fastapi import Request
+
+_DEFAULT_TRUSTED_PROXIES: frozenset[str] = frozenset({"127.0.0.1", "::1", "localhost"})
+_MAX_USERNAME_KEY_LEN = 128
 
 
 def _normalize_ip(raw: str) -> str | None:
@@ -21,6 +25,7 @@ def _normalize_ip(raw: str) -> str | None:
     candidate = (raw or "").strip()
     if not candidate:
         return None
+    # Strip optional IPv6 brackets or port suffix on IPv4 (e.g. 1.2.3.4:5678)
     if candidate.startswith("[") and "]" in candidate:
         candidate = candidate[1 : candidate.index("]")]
     elif candidate.count(":") == 1 and "." in candidate:
@@ -34,23 +39,52 @@ def _normalize_ip(raw: str) -> str | None:
     return str(addr)
 
 
-def get_client_ip(request: Request) -> str:
-    """Resolve real client IP, trusting proxy headers only from loopback proxies (Nginx)."""
+def _build_trusted_proxy_set(trusted_proxies: Iterable[str] | None) -> frozenset[str]:
+    if trusted_proxies is None:
+        return _DEFAULT_TRUSTED_PROXIES
+    normalized: set[str] = set(_DEFAULT_TRUSTED_PROXIES)
+    for item in trusted_proxies:
+        norm = _normalize_ip(item)
+        if norm:
+            normalized.add(norm)
+        elif item and item.strip().lower() == "localhost":
+            normalized.add("localhost")
+    return frozenset(normalized)
+
+
+def get_client_ip(
+    request: Request,
+    *,
+    trusted_proxies: Iterable[str] | None = None,
+) -> str:
+    """Resolve real client IP, trusting proxy headers only from trusted proxies (Nginx/loopback).
+
+    Uses right-to-left peeling on X-Forwarded-For so an attacker cannot bypass
+    rate limits or brute-force lockouts by injecting a fake leftmost IP.
+    """
     raw_direct = request.client.host if request.client and request.client.host else ""
     direct_norm = _normalize_ip(raw_direct)
     direct_ip = direct_norm or (raw_direct.strip() or "unknown")
 
-    if direct_ip in ("127.0.0.1", "::1", "localhost"):
+    trusted = _build_trusted_proxy_set(trusted_proxies)
+    if direct_ip in trusted:
         for header_name in ("CF-Connecting-IP", "X-Real-IP"):
             val = _normalize_ip(request.headers.get(header_name, ""))
             if val:
                 return val
         xff = request.headers.get("X-Forwarded-For", "").strip()
         if xff:
-            for part in xff.split(","):
+            rightmost_valid: str | None = None
+            for part in reversed(xff.split(",")):
                 val = _normalize_ip(part)
-                if val:
+                if not val:
+                    continue
+                if rightmost_valid is None:
+                    rightmost_valid = val
+                if val not in trusted:
                     return val
+            if rightmost_valid:
+                return rightmost_valid
     return direct_ip
 
 
@@ -84,6 +118,28 @@ class SlidingWindowRateLimiter:
             window_seconds=window_seconds,
         )
         return allowed, retry_after
+
+    def peek(
+        self,
+        key: str,
+        *,
+        max_requests: int,
+        window_seconds: int,
+    ) -> tuple[bool, int, int]:
+        """Inspect current quota without mutating counters: (allowed, remaining, retry_after)."""
+        if max_requests <= 0 or window_seconds <= 0:
+            return True, max(0, max_requests), 0
+        now = self._clock()
+        cutoff = now - window_seconds
+        with self._lock:
+            bucket = self._buckets.get(key)
+            if not bucket:
+                return True, max_requests, 0
+            active = [ts for ts in bucket if ts > cutoff]
+            if len(active) >= max_requests:
+                retry_after = max(1, int(active[0] + window_seconds - now) + 1)
+                return False, 0, retry_after
+            return True, max(0, max_requests - len(active)), 0
 
     def check_with_headers(
         self,
@@ -193,11 +249,15 @@ class LoginGuard:
         self._failures: dict[str, deque[float]] = {}
         self._locked_until: dict[str, float] = {}
         self._lockout_strikes: dict[str, int] = {}
+        self._total_failures = 0
+        self._total_lockouts_triggered = 0
+        self._total_successes = 0
         self._lock = threading.Lock()
 
     @staticmethod
     def _pair_key(ip: str, username: str) -> str:
-        return f"pair:{ip}:{username.strip().lower()}"
+        clean_user = (username or "").strip().lower()[:_MAX_USERNAME_KEY_LEN]
+        return f"pair:{ip}:{clean_user}"
 
     @staticmethod
     def _ip_key(ip: str) -> str:
@@ -226,6 +286,7 @@ class LoginGuard:
 
         with self._lock:
             self._enforce_bounds(cutoff, now)
+            self._total_failures += 1
             retry_after = 0
             for key, limit in ((pair_k, self.max_failures), (ip_k, self.ip_max_failures)):
                 bucket = self._failures.setdefault(key, deque())
@@ -244,12 +305,15 @@ class LoginGuard:
                     bucket.clear()
                     retry_after = max(retry_after, duration)
 
+            if retry_after > 0:
+                self._total_lockouts_triggered += 1
             return (retry_after > 0), retry_after
 
     def record_success(self, ip: str, username: str) -> None:
         """Clear failure counters, lockout, and strike history for the (ip, username) pair."""
         pair_k = self._pair_key(ip, username)
         with self._lock:
+            self._total_successes += 1
             self._failures.pop(pair_k, None)
             self._locked_until.pop(pair_k, None)
             self._lockout_strikes.pop(pair_k, None)
@@ -262,8 +326,30 @@ class LoginGuard:
                 del self._locked_until[k]
             return len(self._locked_until)
 
+    def active_lockouts_detail(self, *, limit: int = 20) -> list[dict[str, Any]]:
+        """Return bounded, sorted summary of currently active lockouts for security monitoring."""
+        now = self._clock()
+        cap = max(1, int(limit))
+        with self._lock:
+            expired = [k for k, until in self._locked_until.items() if until <= now]
+            for k in expired:
+                del self._locked_until[k]
+            items: list[dict[str, Any]] = []
+            for key, until in self._locked_until.items():
+                scope, target = key.split(":", 1) if ":" in key else ("unknown", key)
+                items.append(
+                    {
+                        "scope": scope,
+                        "target": target,
+                        "remaining_seconds": max(1, int(until - now) + 1),
+                        "strikes": self._lockout_strikes.get(key, 1),
+                    }
+                )
+            items.sort(key=lambda item: item["remaining_seconds"], reverse=True)
+            return items[:cap]
+
     def stats(self) -> dict[str, Any]:
-        """Return a thread-safe snapshot of login guard state."""
+        """Return a thread-safe snapshot of login guard state and lifetime telemetry."""
         now = self._clock()
         with self._lock:
             expired = [k for k, until in self._locked_until.items() if until <= now]
@@ -274,6 +360,9 @@ class LoginGuard:
                 "active_lockouts": len(self._locked_until),
                 "tracked_strikes": len(self._lockout_strikes),
                 "max_keys": self._max_keys,
+                "total_failures": self._total_failures,
+                "total_lockouts_triggered": self._total_lockouts_triggered,
+                "total_successes": self._total_successes,
             }
 
     def reset(self) -> None:
@@ -281,6 +370,9 @@ class LoginGuard:
             self._failures.clear()
             self._locked_until.clear()
             self._lockout_strikes.clear()
+            self._total_failures = 0
+            self._total_lockouts_triggered = 0
+            self._total_successes = 0
 
     def _enforce_bounds(self, cutoff: float, now: float) -> None:
         if len(self._failures) >= self._max_keys:

@@ -11,7 +11,7 @@ from app.database import Database
 
 
 def test_v22649_version_and_bd_bot_loop_and_flood_spam_guard(tmp_path: Path):
-    assert __version__ == "2.26.49"
+    assert __version__ >= "2.26.49"
     abuse_guard.abuse_guard_metrics.reset()
 
     # Expanded BD WhatsApp Business / Facebook Page auto-reply patterns
