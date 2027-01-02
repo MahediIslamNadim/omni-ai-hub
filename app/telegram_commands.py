@@ -36,7 +36,7 @@ from typing import Any
 
 import httpx
 
-from app import daily_digest, database as _db_mod, delivery_dlq_audit, knowledge_gaps, meta_client, ops_watchdog, processor, search_engine, telegram_client
+from app import backup_manager, business_hours, daily_digest, database as _db_mod, delivery_dlq_audit, knowledge_gaps, meta_client, ops_watchdog, processor, search_engine, telegram_client
 
 _db_mod.DEFAULT_SETTINGS.setdefault("telegram_commands_enabled", "true")
 
@@ -46,6 +46,8 @@ _TEACH_CMD_RE = re.compile(r"^/teach(?:@\S+)?\s+(\d+)\s+(.+)$", re.DOTALL | re.I
 _KB_CMD_RE = re.compile(r"^/kb(?:@\S+)?\s+(.+)$", re.DOTALL | re.IGNORECASE)
 _REPLY_CMD_RE = re.compile(r"^/reply(?:@\S+)?\s+(\d+)\s+(.+)$", re.DOTALL | re.IGNORECASE)
 _LEAD_CMD_RE = re.compile(r"^/lead(?:@\S+)?\s+(\d+)\s+([a-zA-Z]+)(?:\s+(.+))?$", re.DOTALL | re.IGNORECASE)
+_TAG_CMD_RE = re.compile(r"^/tag(?:@\S+)?\s+(\d+)\s+(.+)$", re.DOTALL | re.IGNORECASE)
+_NOTE_CMD_RE = re.compile(r"^/note(?:@\S+)?\s+(\d+)\s+(.+)$", re.DOTALL | re.IGNORECASE)
 
 
 def _utc_iso() -> str:
@@ -171,6 +173,10 @@ def get_command_catalog() -> list[dict[str, str]]:
         {"cmd": "/find <name|phone>", "en": "Search contacts by name, phone, or tag", "bn": "নাম, ফোন বা ট্যাগ দিয়ে কাস্টমার খুঁজুন"},
         {"cmd": "/chat <contact_id>", "en": "View recent conversation transcript for a contact", "bn": "নির্দিষ্ট কাস্টমারের সাম্প্রতিক চ্যাট হিস্ট্রি দেখুন"},
         {"cmd": "/health", "en": "Live VPS disk, SQLite, backup & failure health check", "bn": "VPS ডিস্ক, SQLite, ব্যাকআপ ও সিস্টেম হেলথ চেক"},
+        {"cmd": "/hours [on|off|holiday <date>]", "en": "Check office hours, toggle schedule, or mark a holiday", "bn": "অফিস সময়সূচী দেখুন, চালু/বন্ধ বা ছুটি সেট করুন"},
+        {"cmd": "/backup [now]", "en": "List SQLite backups or trigger an instant verified backup", "bn": "SQLite ব্যাকআপ তালিকা দেখুন বা এখনই ব্যাকআপ নিন"},
+        {"cmd": "/tag <id> <tags|clear>", "en": "Set or clear CRM tags for a contact", "bn": "নির্দিষ্ট কাস্টমারের CRM ট্যাগ সেট বা মুছুন"},
+        {"cmd": "/note <id> <text|clear>", "en": "Save or clear internal CRM note for a contact", "bn": "নির্দিষ্ট কাস্টমারের ইন্টারনাল CRM নোট সেভ করুন"},
         {"cmd": "/gaps", "en": "List open unanswered Knowledge Gaps", "bn": "উত্তরহীন ওপেন Knowledge Gaps তালিকা"},
         {"cmd": "/teach <id> <answer>", "en": "Resolve a Knowledge Gap and save to KB", "bn": "গ্যাপের উত্তর সরাসরি Knowledge Base-এ যোগ করুন"},
         {"cmd": "/dismiss <id>", "en": "Dismiss an irrelevant Knowledge Gap", "bn": "অপ্রয়োজনীয় Knowledge Gap বাদ দিন"},
@@ -201,6 +207,10 @@ def _format_help(business_name: str) -> str:
         "/find <নাম|ফোন> — নাম, ফোন বা ট্যাগ দিয়ে কাস্টমার খুঁজুন\n"
         "/chat <contact_id> — নির্দিষ্ট কাস্টমারের সাম্প্রতিক চ্যাট হিস্ট্রি দেখুন\n"
         "/health — VPS ডিস্ক, SQLite, ব্যাকআপ ও সিস্টেম হেলথ চেক\n"
+        "/hours [on|off|holiday today|YYYY-MM-DD] — অফিস সময়সূচী ও ছুটি নিয়ন্ত্রণ করুন\n"
+        "/backup [now] — ব্যাকআপ তালিকা দেখুন বা এখনই SQLite ব্যাকআপ নিন\n"
+        "/tag <contact_id> <ট্যাগ|clear> — কাস্টমারের CRM ট্যাগ সেট বা মুছুন\n"
+        "/note <contact_id> <নোট|clear> — কাস্টমারের ইন্টারনাল CRM নোট সেভ করুন\n"
         "/gaps — উত্তরহীন ওপেন Knowledge Gaps তালিকা\n"
         "/teach <id> <উত্তর> — গ্যাপের উত্তর সরাসরি Knowledge Base-এ যোগ করুন\n"
         "/dismiss <id> — অপ্রয়োজনীয় Knowledge Gap বাদ দিন\n"
@@ -525,6 +535,56 @@ def _format_canned(db: Any, query: str = "") -> str:
     return "\n".join(lines)
 
 
+def _resolve_clinic_date_token(token: str, tz_name: str) -> str | None:
+    raw = (token or "").strip().lower()
+    if raw in ("today", "আজ"):
+        tz, _ = business_hours._resolve_timezone(tz_name)
+        return datetime.now(tz).strftime("%Y-%m-%d")
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
+        try:
+            datetime.strptime(raw, "%Y-%m-%d")
+            return raw
+        except ValueError:
+            return None
+    return None
+
+
+def _format_hours(cfg: dict[str, Any]) -> str:
+    dec = business_hours.evaluate_business_hours(cfg)
+    sched_badge = "✅ ON" if dec.schedule_enabled else "⛔ OFF (২৪/৭ চালু)"
+    open_badge = "🟢 খোলা" if dec.is_open else "🔴 বন্ধ"
+    start_t = (cfg.get("business_hours_start") or "09:00").strip()
+    end_t = (cfg.get("business_hours_end") or "21:00").strip()
+    days = (cfg.get("business_hours_days") or "sat,sun,mon,tue,wed,thu").strip()
+    holidays = sorted(d.isoformat() for d in business_hours.parse_closed_dates(cfg.get("business_hours_closed_dates", "")))
+    lines = [
+        f"🕒 [অফিস সময়সূচী] শিডিউল: {sched_badge}",
+        f"বর্তমান অবস্থা: {open_badge} ({dec.local_time} · {dec.timezone})",
+        f"সময়: {start_t}–{end_t} | দিন: {days}",
+        f"মোড: {dec.mode}",
+    ]
+    if not dec.is_open and dec.next_open_at:
+        lines.append(f"পরবর্তী খোলার সময়: {dec.next_open_at}")
+    if holidays:
+        lines.append(f"📅 ছুটির দিন ({len(holidays)}টি): {', '.join(holidays[:6])}")
+    lines.append("\nকমান্ড: /hours on | off | holiday today | holiday YYYY-MM-DD | clear_holiday YYYY-MM-DD")
+    return "\n".join(lines)
+
+
+def _format_backups(db: Any) -> str:
+    bdir = backup_manager.get_backup_dir(db.db_path)
+    items = backup_manager.list_backups(bdir)
+    if not items:
+        return "💾 এখনো কোনো SQLite ব্যাকআপ তৈরি হয়নি।\nএখনই ব্যাকআপ নিতে লিখুন: /backup now"
+    lines = [f"💾 SQLite ব্যাকআপ ({len(items)}টি সংরক্ষিত):"]
+    for b in items[:5]:
+        kb = round(float(b.get("size_bytes") or 0) / 1024.0, 1)
+        ts = str(b.get("created_at") or "")[:19].replace("T", " ")
+        lines.append(f"• {b['filename']} ({kb} KB · {ts})")
+    lines.append("\nনতুন ব্যাকআপ নিতে লিখুন: /backup now")
+    return "\n".join(lines)
+
+
 async def handle_admin_command(
     db: Any,
     text: str,
@@ -546,6 +606,120 @@ async def handle_admin_command(
 
     if cmd == "/health":
         return "health", _format_health(db)
+
+    if cmd == "/hours":
+        if not args:
+            return "hours_status", _format_hours(cfg)
+        sub = args[0].strip().lower()
+        if sub in ("on", "true", "enable"):
+            db.update_settings({"business_hours_enabled": "true"})
+            db.add_webhook_log("system", "telegram_cmd_hours", 200, "Admin enabled business_hours via Telegram")
+            return "hours_on", "✅ অফিস সময়সূচী (Business Hours) চালু করা হয়েছে।"
+        if sub in ("off", "false", "disable"):
+            db.update_settings({"business_hours_enabled": "false"})
+            db.add_webhook_log("system", "telegram_cmd_hours", 200, "Admin disabled business_hours via Telegram")
+            return "hours_off", "⛔ অফিস সময়সূচী বন্ধ (OFF) করা হয়েছে। এখন AI ২৪/৭ চলবে।"
+        if sub in ("holiday", "close", "clear_holiday", "remove_holiday"):
+            if len(args) < 2:
+                return (
+                    "hours_invalid",
+                    "⚠️ সঠিক ফরম্যাট: /hours holiday today অথবা /hours holiday 2027-03-20 অথবা /hours clear_holiday 2027-03-20",
+                )
+            tz_name = str(cfg.get("business_hours_timezone") or "Asia/Dhaka")
+            target_date = _resolve_clinic_date_token(args[1], tz_name)
+            if not target_date:
+                return "hours_invalid", "⚠️ সঠিক তারিখ দিন: today অথবা YYYY-MM-DD (যেমন: 2027-03-20)"
+            existing = {d.isoformat() for d in business_hours.parse_closed_dates(cfg.get("business_hours_closed_dates", ""))}
+            if sub in ("holiday", "close"):
+                existing.add(target_date)
+                sorted_csv = ",".join(sorted(existing))
+                db.update_settings({
+                    "business_hours_enabled": "true",
+                    "business_hours_closed_dates": sorted_csv,
+                })
+                db.add_webhook_log("system", "telegram_cmd_hours", 200, f"Admin added holiday {target_date} via Telegram")
+                return (
+                    "hours_holiday_added",
+                    f"📅 {target_date} তারিখটি ছুটির দিন হিসেবে যুক্ত ও অফিস সময়সূচী চালু করা হয়েছে।\n"
+                    f"মুছতে লিখুন: /hours clear_holiday {target_date}",
+                )
+            removed = target_date in existing
+            existing.discard(target_date)
+            db.update_settings({"business_hours_closed_dates": ",".join(sorted(existing))})
+            db.add_webhook_log("system", "telegram_cmd_hours", 200, f"Admin cleared holiday {target_date} via Telegram")
+            if not removed:
+                return "hours_holiday_cleared", f"ℹ️ {target_date} তারিখটি ছুটির তালিকায় ছিল না।"
+            return "hours_holiday_cleared", f"✅ {target_date} তারিখটি ছুটির তালিকা থেকে মুছে ফেলা হয়েছে।"
+        return (
+            "hours_invalid",
+            "⚠️ সঠিক ফরম্যাট: /hours | /hours on | /hours off | /hours holiday today | /hours clear_holiday YYYY-MM-DD",
+        )
+
+    if cmd == "/backup":
+        if not args:
+            return "backup_list", _format_backups(db)
+        sub = args[0].strip().lower()
+        if sub in ("now", "create", "run"):
+            try:
+                res = backup_manager.create_sqlite_backup(
+                    db.db_path,
+                    label="telegram",
+                    compress=True,
+                )
+                kb = round(float(res.get("size_bytes") or 0) / 1024.0, 1)
+                sha_short = str(res.get("sha256") or "")[:12]
+                db.add_webhook_log(
+                    "system",
+                    "telegram_cmd_backup",
+                    200,
+                    f"Admin created SQLite backup {res['filename']} ({kb} KB) via Telegram",
+                )
+                return (
+                    "backup_created",
+                    f"💾 ভেরিফায়েড SQLite ব্যাকআপ সম্পন্ন!\n"
+                    f"• ফাইল: {res['filename']}\n"
+                    f"• সাইজ: {kb} KB | SHA256: {sha_short}…",
+                )
+            except Exception as exc:
+                safe_err = delivery_dlq_audit.sanitize_error_snippet(str(exc), max_len=100)
+                db.add_webhook_log("system", "telegram_cmd_backup", 500, f"Telegram backup failed: {safe_err}")
+                return "backup_failed", f"❌ ব্যাকআপ তৈরি ব্যর্থ হয়েছে: {safe_err}"
+        return "backup_invalid", "⚠️ সঠিক ফরম্যাট: /backup অথবা /backup now"
+
+    if cmd == "/tag":
+        match = _TAG_CMD_RE.match((text or "").strip())
+        if not match or not match.group(2).strip():
+            return "tag_invalid", "⚠️ সঠিক ফরম্যাট: /tag <contact_id> <VIP,Booking|clear>"
+        cid = int(match.group(1))
+        raw_tags = match.group(2).strip()
+        tags_val = "" if raw_tags.lower() in ("clear", "none", "-") else raw_tags
+        updated = db.update_contact_tags(cid, tags_val)
+        if not updated:
+            return "tag_not_found", f"❌ Contact #{cid} খুঁজে পাওয়া যায়নি।"
+        name = updated.get("display_name") or updated.get("external_id") or f"#{cid}"
+        final_tags = updated.get("tags") or ""
+        db.add_webhook_log("telegram", "telegram_cmd_tag", 200, f"Admin updated tags for contact #{cid} via Telegram")
+        if not final_tags:
+            return "tag_updated", f"🏷️ Contact #{cid} ({name})-এর সব ট্যাগ মুছে ফেলা হয়েছে।"
+        return "tag_updated", f"🏷️ Contact #{cid} ({name})-এর ট্যাগ আপডেট হয়েছে: {final_tags}"
+
+    if cmd == "/note":
+        match = _NOTE_CMD_RE.match((text or "").strip())
+        if not match or not match.group(2).strip():
+            return "note_invalid", "⚠️ সঠিক ফরম্যাট: /note <contact_id> <নোট টেক্সট|clear>"
+        cid = int(match.group(1))
+        raw_note = match.group(2).strip()
+        note_val = "" if raw_note.lower() in ("clear", "none", "-") else raw_note
+        updated = db.update_contact_notes(cid, note_val)
+        if not updated:
+            return "note_not_found", f"❌ Contact #{cid} খুঁজে পাওয়া যায়নি।"
+        name = updated.get("display_name") or updated.get("external_id") or f"#{cid}"
+        final_note = updated.get("notes") or ""
+        db.add_webhook_log("telegram", "telegram_cmd_note", 200, f"Admin updated notes for contact #{cid} via Telegram")
+        if not final_note:
+            return "note_updated", f"📝 Contact #{cid} ({name})-এর CRM নোট মুছে ফেলা হয়েছে।"
+        preview = re.sub(r"\s+", " ", final_note)[:120]
+        return "note_updated", f"📝 Contact #{cid} ({name})-এর CRM নোট সেভ হয়েছে:\n{preview}"
 
     if cmd == "/search":
         q = " ".join(args).strip()

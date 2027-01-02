@@ -73,7 +73,7 @@ def _seed_crm_data(db: Database) -> dict[str, int]:
 
 
 def test_unified_search_core_and_edge_cases(tmp_path: Path):
-    assert __version__ == "2.26.42"
+    assert __version__ >= "2.26.42"
     db = Database(tmp_path / "search_unit.db")
     ids = _seed_crm_data(db)
 
