@@ -1,15 +1,18 @@
-"""Smart FAQ Reply Cache with Content-Addressed Invalidation (v2.26.4).
+"""Smart FAQ Reply Cache with Content-Addressed Invalidation (v2.26.48).
 
 Caches stateless single-turn FAQ replies in a thread-safe bounded LRU + TTL
 cache to deliver <5ms instant answers and protect free-tier Gemini/Groq/Grok
-API quotas from repetitive customer questions (e.g., "দাম কত?", "ঠিকানা কোথায়?").
+API quotas from repetitive customer questions (e.g., "দাম কত?", "ভাইয়া ঠিকানা কোথায়?").
 
 Safety & freshness guarantees:
-- Cache keys hash the normalized query + full resolved system prompt (which
-  embeds business name, system instructions, and matched Knowledge Base entries)
-  + target model/endpoint. Any KB or prompt edit invalidates stale entries in 0ms.
-- Multi-turn conversations (non-empty history), media messages, personal/booking/
-  clinical-symptom queries, PII (phone/email), high-temperature calls, and
+- Cache keys hash the normalized query (with zero-width stripping and safe
+  leading greeting/salutation normalization) + full resolved system prompt
+  (which embeds business name, system instructions, and matched Knowledge Base
+  entries) + target model/endpoint. Any KB or prompt edit invalidates stale
+  entries in 0ms.
+- Multi-turn conversations (non-empty history), media messages, English/Bengali/
+  Banglish personal/booking/clinical-symptom queries, PII (email or English/
+  Bengali phone numbers even with spaces/hyphens), high-temperature calls, and
   prompt-injection attempts are strictly bypassed and never cached.
 """
 
@@ -31,9 +34,20 @@ DEFAULT_TTL_SECONDS = 1800  # 30 minutes
 MIN_TTL_SECONDS = 60
 MAX_TTL_SECONDS = 86400
 
+_INVISIBLE_CHARS_RE = re.compile(r"[\u200b\u200c\u200d\u2060\ufeff]")
 _PUNCT_STRIP_RE = re.compile(r"[?!.,;:'\"()\[\]{}<>`~।|\\/]+", re.UNICODE)
 _WHITESPACE_RE = re.compile(r"\s+", re.UNICODE)
+_BN_TO_EN_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
 _PHONE_LIKE_RE = re.compile(r"\d{6,}")
+_SPACED_PHONE_RE = re.compile(r"(?:\+?88[\s.\-]?)?01[3-9](?:[\s.\-]?\d){8}")
+
+# Optional polite greeting/salutation prefixes stripped ONLY when a substantive question remains
+_LEADING_GREETING_RE = re.compile(
+    r"^(?:(?:assalamu\s*alaikum|as\s*salamu\s*alaikum|salam|hello|hi|hey|"
+    r"আসসালামু\s*আলাইকুম|সালাম|হ্যালো|হাই|"
+    r"bhaiya|vaiya|vai|bhai|sir|doctor|daktar|ভাইয়া|ভাইয়া|ভাই|স্যার)\s+)+",
+    re.IGNORECASE | re.UNICODE,
+)
 
 # Keywords indicating personal, booking, order, or clinical-symptom messages
 # that must always receive a fresh, personalized LLM response.
@@ -42,22 +56,39 @@ _NON_CACHEABLE_TERMS = (
     "booking",
     "appointment",
     "serial",
+    "sirial",
     "order",
     "cancel",
     "complain",
     "complaint",
     "my name",
+    "amar nam",
+    "amar chele",
+    "amar baccha",
+    "amar bacha",
     "patient",
     "age",
+    "boyos",
+    "boyosh",
     "bleeding",
     "infection",
     "swelling",
     "pain",
     "urgent",
     "emergency",
+    "rokto",
+    "betha",
+    "fule",
+    "prosrab",
+    "puj",
+    "jor",
+    "somossa",
+    "kalke",
+    "shukrobar",
     "বুক",
     "বুকিং",
     "অ্যাপয়েন্টমেন্ট",
+    "অ্যাপয়েন্টমেন্ট",
     "সিরিয়াল",
     "সিরিয়াল",
     "অর্ডার",
@@ -74,6 +105,7 @@ _NON_CACHEABLE_TERMS = (
     "ব্যাথা",
     "ইনফেকশন",
     "ফুলে",
+    "প্রস্রাব",
     "জরুরি",
     "জরুরী",
     "সমস্যা",
@@ -100,23 +132,39 @@ def parse_cache_ttl(raw_val: str | None) -> int:
 
 
 def _normalize_bengali_unicode(text: str) -> str:
-    norm = unicodedata.normalize("NFC", text)
+    cleaned = _INVISIBLE_CHARS_RE.sub("", text or "")
+    norm = unicodedata.normalize("NFC", cleaned)
     # Normalize Bengali nukta decomposed/precomposed pairs (ড়/ঢ়/য়)
     return (
-        norm.replace("\u09a1\u09bc", "\u09dc")
-        .replace("\u09a2\u09bc", "\u09dd")
-        .replace("\u09af\u09bc", "\u09df")
+        norm.replace("ড়", "ড়")
+        .replace("ঢ়", "ঢ়")
+        .replace("য়", "য়")
     )
 
 
 def normalize_cache_query(text: str) -> str:
-    """Normalize punctuation, whitespace, case, and Bengali nukta variants."""
+    """Normalize punctuation, whitespace, case, zero-width chars, Bengali nukta, and optional greeting prefix."""
     if not text:
         return ""
     norm = _normalize_bengali_unicode(text)
     norm = _PUNCT_STRIP_RE.sub(" ", norm)
     norm = _WHITESPACE_RE.sub(" ", norm).strip().lower()
+    stripped = _LEADING_GREETING_RE.sub("", norm).strip()
+    if len(stripped) >= 4:
+        return stripped
     return norm
+
+
+def _contains_pii(text: str) -> bool:
+    raw = _INVISIBLE_CHARS_RE.sub("", text or "")
+    if "@" in raw:
+        return True
+    ascii_digits = raw.translate(_BN_TO_EN_DIGITS)
+    if _PHONE_LIKE_RE.search(ascii_digits):
+        return True
+    if _SPACED_PHONE_RE.search(ascii_digits):
+        return True
+    return False
 
 
 def is_cacheable_query(
@@ -143,7 +191,7 @@ def is_cacheable_query(
     if len(norm) > 220:
         return False, "too_long"
 
-    if "@" in user_message or _PHONE_LIKE_RE.search(user_message):
+    if _contains_pii(user_message):
         return False, "pii_detected"
 
     for term in _NON_CACHEABLE_TERMS:
@@ -198,6 +246,7 @@ class SmartReplyCache:
         self._hits = 0
         self._misses = 0
         self._bypassed = 0
+        self._bypass_reasons: dict[str, int] = {}
         self._stores = 0
         self._evictions = 0
         self._tokens_saved = 0
@@ -259,9 +308,10 @@ class SmartReplyCache:
             return True
 
     def record_bypass(self, reason: str = "") -> None:
-        del reason
+        label = (reason or "unspecified").strip().lower() or "unspecified"
         with self._lock:
             self._bypassed += 1
+            self._bypass_reasons[label] = self._bypass_reasons.get(label, 0) + 1
 
     def invalidate_all(self) -> int:
         with self._lock:
@@ -275,6 +325,7 @@ class SmartReplyCache:
             self._hits = 0
             self._misses = 0
             self._bypassed = 0
+            self._bypass_reasons.clear()
             self._stores = 0
             self._evictions = 0
             self._tokens_saved = 0
@@ -292,6 +343,7 @@ class SmartReplyCache:
                 "hits": self._hits,
                 "misses": self._misses,
                 "bypassed": self._bypassed,
+                "bypass_reasons": dict(self._bypass_reasons),
                 "stores": self._stores,
                 "evictions": self._evictions,
                 "tokens_saved": self._tokens_saved,

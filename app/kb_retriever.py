@@ -1,10 +1,12 @@
-"""Cross-Lingual Bangla / Banglish / English Knowledge Base Retriever (v2.26.3).
+"""Cross-Lingual Bangla / Banglish / English Knowledge Base Retriever (v2.26.48).
 
 Improves RAG accuracy for Bangladesh WhatsApp & Facebook Messenger customers
 without adding any external ML dependencies or latency:
-1. Normalizes Unicode Bengali variant characters (e.g. 'য়' vs 'য়', 'ড়' vs 'ড়', 'ঢ়' vs 'ঢ়').
+1. Strips invisible zero-width characters and normalizes Unicode Bengali variant
+   characters (e.g. 'য়' vs 'য়', 'ড়' vs 'ড়', 'ঢ়' vs 'ঢ়').
 2. Expands query tokens across bidirectional Bengali / Banglish / English intent groups
-   (pricing, serial/booking, location, opening hours, contact, medical safety, delivery).
+   (pricing, serial/booking, location, Katkhal/Kishoreganj clinic, opening hours,
+   contact, medical safety/post-op care, delivery).
 3. Ranks KB entries with weighted overlap (keyword > title > content) and falls back
    gracefully to top core entries for greetings or media-only messages.
 """
@@ -16,6 +18,7 @@ import unicodedata
 from typing import Any
 
 
+_INVISIBLE_CHARS_RE = re.compile(r"[\u200b\u200c\u200d\u2060\ufeff]")
 _TOKEN_SPLIT = re.compile(r"[^\w\u0980-\u09FF]+", re.UNICODE)
 
 # Pre-composed vs decomposed Bengali nukta variants -> canonical form
@@ -91,6 +94,11 @@ _INTENT_SYNONYM_GROUPS: tuple[frozenset[str], ...] = (
             "kothai",
             "jayga",
             "elaka",
+            "katkhal",
+            "mithamain",
+            "kishoreganj",
+            "clinic",
+            "center",
             "ঠিকানা",
             "কোথায়",
             "কোথায়",
@@ -99,6 +107,11 @@ _INTENT_SYNONYM_GROUPS: tuple[frozenset[str], ...] = (
             "শাখা",
             "জায়গা",
             "জায়গা",
+            "কাটখাল",
+            "মিঠামইন",
+            "কিশোরগঞ্জ",
+            "ক্লিনিক",
+            "সেন্টার",
         }
     ),
     frozenset(
@@ -155,17 +168,21 @@ _INTENT_SYNONYM_GROUPS: tuple[frozenset[str], ...] = (
             "laser",
             "stapler",
             "stitch",
+            "ring",
             "musolmani",
             "musulmani",
             "khotna",
             "khutna",
             "sunnote",
+            "selai",
             "মুসলমানি",
             "খতনা",
             "সুন্নতে",
             "ডিভাইস",
             "কসমেটিক",
             "সেলাইবিহীন",
+            "সেলাই",
+            "রিং",
             "লেজার",
         }
     ),
@@ -180,12 +197,16 @@ _INTENT_SYNONYM_GROUPS: tuple[frozenset[str], ...] = (
             "care",
             "healing",
             "recovery",
+            "bandage",
+            "dressing",
             "betha",
             "rokto",
             "jor",
             "osudh",
             "oushodh",
             "daktar",
+            "prosrab",
+            "fule",
             "ব্যথা",
             "ব্যাথা",
             "রক্তপাত",
@@ -195,6 +216,10 @@ _INTENT_SYNONYM_GROUPS: tuple[frozenset[str], ...] = (
             "ডাক্তার",
             "চিকিৎসক",
             "সুস্থ",
+            "ব্যান্ডেজ",
+            "ড্রেসিং",
+            "প্রস্রাব",
+            "ফুলে",
         }
     ),
     frozenset(
@@ -259,7 +284,8 @@ _INTENT_SYNONYM_GROUPS: tuple[frozenset[str], ...] = (
 def _normalize_text(text: str) -> str:
     if not text:
         return ""
-    norm = unicodedata.normalize("NFC", text).translate(_BENGALI_NORM_TABLE)
+    cleaned = _INVISIBLE_CHARS_RE.sub("", text)
+    norm = unicodedata.normalize("NFC", cleaned).translate(_BENGALI_NORM_TABLE)
     return norm.lower()
 
 
