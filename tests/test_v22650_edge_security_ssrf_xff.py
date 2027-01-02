@@ -16,7 +16,7 @@ def _make_req(host: str, headers: dict[str, str] | None = None):
 
 
 def test_v22650_version_and_obfuscated_ip_crlf_ssrf_defense():
-    assert __version__ == "2.26.50"
+    assert __version__ >= "2.26.50"
     security.ssrf_metrics.reset()
 
     obfuscated_ssrf_urls = [

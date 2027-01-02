@@ -1,9 +1,10 @@
-"""Automatic Failed-Outbound Delivery Recovery Queue (v2.3.0).
+"""Automatic Failed-Outbound Delivery Recovery Queue (v2.3.0 / hardened v2.26.51).
 
 Automatically retries transient WhatsApp / Messenger outbound delivery failures
 with exponential backoff (2m -> 10m -> 30m, max 3 attempts) while strictly guarding
 against stale replies, out-of-order messages (if the customer or admin already
-replied afterward), human-takeover contacts, and non-retryable auth errors.
+replied afterward), human-takeover contacts, Meta 24h-window/recipient/auth
+permanent errors, and secret leakage in stored error details.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from app import database as _db_mod, meta_client
+from app import database as _db_mod, meta_client, security
 
 _db_mod.DEFAULT_SETTINGS.setdefault("auto_retry_enabled", "true")
 _db_mod.DEFAULT_SETTINGS.setdefault("auto_retry_max_attempts", "3")
@@ -21,15 +22,58 @@ _db_mod.DEFAULT_SETTINGS.setdefault("auto_retry_max_age_minutes", "120")
 logger = logging.getLogger("omni_ai_hub.retry_queue")
 
 _BACKOFF_MINUTES = (2, 10, 30)
-_PERMANENT_ERROR_MARKERS = (
+
+_WINDOW_EXPIRED_MARKERS = (
+    "131047",
+    "re-engagement message",
+    "more than 24 hours have passed",
+    "2018278",
+    "outside the allowed window",
+    "outside of allowed window",
+)
+
+_AUTH_PERMANENT_MARKERS = (
     "invalid oauth",
     "error validating access token",
     "permissions error",
+    "session has expired",
+    "token has expired",
+    "\"code\": 190",
+    "\"code\":190",
+    "error 190",
     "401",
-    "recipient not found",
+    "403",
     "missing whatsapp",
     "missing messenger",
     "no fallback configured",
+)
+
+_RECIPIENT_PERMANENT_MARKERS = (
+    "recipient not found",
+    "131026",
+    "message undeliverable",
+    "131030",
+    "recipient phone number not in allowed list",
+    "131051",
+    "unsupported message type",
+    "131009",
+    "parameter value is not valid",
+    "130472",
+    "2018001",
+    "1545041",
+    "no matching user found",
+    "this person isn't available right now",
+    "account has been locked",
+)
+
+_RATE_LIMIT_MARKERS = (
+    "429",
+    "rate limit",
+    "too many requests",
+    "130429",
+    "131048",
+    "131056",
+    "pair rate limit",
 )
 
 
@@ -48,11 +92,33 @@ def _safe_int(val: Any, default: int, low: int, high: int) -> int:
         return default
 
 
-def is_permanent_delivery_error(error_text: str) -> bool:
+def classify_delivery_error(error_text: str) -> str:
+    """Classify an outbound delivery error into a structured retryability bucket.
+
+    Returns one of:
+    - 'permanent_window_expired'
+    - 'permanent_auth'
+    - 'permanent_recipient'
+    - 'rate_limited'
+    - 'transient'
+    """
     low = (error_text or "").strip().lower()
     if not low:
-        return False
-    return any(marker in low for marker in _PERMANENT_ERROR_MARKERS)
+        return "transient"
+    if any(marker in low for marker in _WINDOW_EXPIRED_MARKERS):
+        return "permanent_window_expired"
+    if any(marker in low for marker in _AUTH_PERMANENT_MARKERS):
+        return "permanent_auth"
+    if any(marker in low for marker in _RECIPIENT_PERMANENT_MARKERS):
+        return "permanent_recipient"
+    if any(marker in low for marker in _RATE_LIMIT_MARKERS):
+        return "rate_limited"
+    return "transient"
+
+
+def is_permanent_delivery_error(error_text: str) -> bool:
+    """Return True if retrying the outbound delivery will never succeed."""
+    return classify_delivery_error(error_text).startswith("permanent_")
 
 
 def ensure_tables(db: Any) -> None:
@@ -85,6 +151,7 @@ def _mark_tracker(
     last_error: str = "",
     now_utc: datetime | None = None,
 ) -> None:
+    safe_error = security.redact_secrets(last_error)[:240]
     with db.connect() as conn:
         conn.execute(
             """
@@ -99,8 +166,31 @@ def _mark_tracker(
                 last_error = excluded.last_error,
                 updated_at = excluded.updated_at
             """,
-            (message_id, attempt_count, status, next_retry_at, last_error[:240], _utc_iso(now_utc)),
+            (message_id, attempt_count, status, next_retry_at, safe_error, _utc_iso(now_utc)),
         )
+
+
+def get_retry_queue_summary(db: Any) -> dict[str, Any]:
+    """Return a concise summary of outbound_retry_tracker statuses and exhausted error classes."""
+    ensure_tables(db)
+    counts = {"retrying": 0, "recovered": 0, "exhausted": 0, "skipped": 0}
+    by_error_class: dict[str, int] = {}
+    with db.connect() as conn:
+        rows = conn.execute(
+            "SELECT status, last_error FROM outbound_retry_tracker"
+        ).fetchall()
+    for row in rows:
+        st = str(row["status"] or "")
+        if st in counts:
+            counts[st] += 1
+        if st == "exhausted":
+            cls = classify_delivery_error(str(row["last_error"] or ""))
+            by_error_class[cls] = by_error_class.get(cls, 0) + 1
+    return {
+        "total": sum(counts.values()),
+        **counts,
+        "by_error_class": by_error_class,
+    }
 
 
 async def process_failed_outbound_retries(
@@ -160,7 +250,7 @@ async def process_failed_outbound_retries(
             deferred += 1
             continue
 
-        # Skip empty / synthetic failure placeholders or non-retryable auth errors
+        # Skip empty / synthetic failure placeholders or non-retryable Meta/auth/window errors
         if not content or content.startswith("[AI Failed") or is_permanent_delivery_error(str(msg.get("error_detail") or "")):
             _mark_tracker(
                 db,
@@ -256,9 +346,10 @@ async def process_failed_outbound_retries(
                 )
             recovered += 1
         except Exception as exc:
-            err_str = str(exc)
-            logger.warning("Auto-retry #%s (attempt %s) failed: %s", msg_id, next_attempt, err_str)
-            if next_attempt >= max_attempts or is_permanent_delivery_error(err_str):
+            err_str = security.redact_secrets(str(exc))
+            err_class = classify_delivery_error(err_str)
+            logger.warning("Auto-retry #%s (attempt %s, class=%s) failed: %s", msg_id, next_attempt, err_class, err_str)
+            if next_attempt >= max_attempts or err_class.startswith("permanent_"):
                 _mark_tracker(
                     db,
                     msg_id,
@@ -270,6 +361,8 @@ async def process_failed_outbound_retries(
                 exhausted += 1
             else:
                 backoff_min = _BACKOFF_MINUTES[min(next_attempt - 1, len(_BACKOFF_MINUTES) - 1)]
+                if err_class == "rate_limited":
+                    backoff_min = max(backoff_min, 5)
                 next_due = _utc_iso(now + timedelta(minutes=backoff_min))
                 _mark_tracker(
                     db,
